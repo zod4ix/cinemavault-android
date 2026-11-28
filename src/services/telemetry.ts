@@ -143,6 +143,9 @@ export async function collectDeviceTelemetry(): Promise<DeviceTelemetryPayload> 
     'uk';
 
   let info = parseUserAgentFallback();
+  let bridgeDeviceId: string | null = null;
+  let bridgeFirstInstall: boolean | null = null;
+  let bridgeInstalledAt: number | null = null;
 
   // 1. Query Native Android / Electron Bridge if available
   try {
@@ -152,6 +155,15 @@ export async function collectDeviceTelemetry(): Promise<DeviceTelemetryPayload> 
       if (rawJson && typeof rawJson === 'string') {
         const parsed = JSON.parse(rawJson);
         if (parsed && typeof parsed === 'object') {
+          if (typeof parsed.deviceId === 'string' && parsed.deviceId.trim()) {
+            bridgeDeviceId = parsed.deviceId.trim();
+          }
+          if (typeof parsed.isFirstInstall === 'boolean') {
+            bridgeFirstInstall = parsed.isFirstInstall;
+          }
+          if (typeof parsed.installedAt === 'number' && parsed.installedAt > 0) {
+            bridgeInstalledAt = parsed.installedAt;
+          }
           info = {
             platform: parsed.platform || info.platform,
             osName: parsed.osName || info.osName,
@@ -198,13 +210,13 @@ export async function collectDeviceTelemetry(): Promise<DeviceTelemetryPayload> 
   }
 
   return {
-    deviceId,
+    deviceId: bridgeDeviceId || deviceId,
     ...info,
     appVersion: APP_VERSION,
     lang: String(lang).slice(0, 10),
     screen,
-    isFirstInstall,
-    installedAt,
+    isFirstInstall: bridgeFirstInstall !== null ? bridgeFirstInstall : isFirstInstall,
+    installedAt: bridgeInstalledAt !== null ? bridgeInstalledAt : installedAt,
     timestamp: Date.now(),
   };
 }
