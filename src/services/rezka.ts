@@ -1,4 +1,5 @@
 import { MediaItem, MediaSource, StreamServer } from '../types/movie';
+import type { SupportedLanguage } from '../i18n/translations';
 import {
   buildServers,
   ensureIds,
@@ -12,9 +13,10 @@ import {
 export function buildServersForMedia(
   media: MediaItem,
   seasonNumber: number = 1,
-  episodeNumber: number = 1
+  episodeNumber: number = 1,
+  appLanguage: SupportedLanguage = 'uk'
 ): StreamServer[] {
-  return buildServers(media, seasonNumber, episodeNumber);
+  return buildServers(media, seasonNumber, episodeNumber, appLanguage);
 }
 
 const BEST_KEY = 'cinemavault_best_server_v372';
@@ -64,38 +66,45 @@ export const rezkaService = {
   buildSourcesSync(
     media: MediaItem,
     seasonNumber?: number,
-    episodeNumber?: number
+    episodeNumber?: number,
+    appLanguage: SupportedLanguage = 'uk'
   ): MediaSource[] {
     const s = seasonNumber || 1;
     const e = episodeNumber || 1;
-    const servers = buildServers(media, s, e);
+    const servers = buildServers(media, s, e, appLanguage);
     return servers.map((srv) => toSource(media, srv, servers, s, e, 'checking'));
   },
 
   /**
-   * Resolves ids, looks for a Ukrainian dub, builds every server and returns them as sources.
-   * HDRezka (#1) always stays first unless dead, followed by Ukrainian & hierarchy servers.
+   * Resolves ids, looks for a Ukrainian dub when needed, builds every server and returns them sorted by appLanguage.
    */
   async resolveSources(
     media: MediaItem,
     seasonNumber?: number,
     episodeNumber?: number,
-    options: { withHealth?: boolean; onHealth?: (id: string, h: ServerHealth) => void } = {}
+    options: {
+      withHealth?: boolean;
+      onHealth?: (id: string, h: ServerHealth) => void;
+      language?: SupportedLanguage;
+    } = {}
   ): Promise<MediaSource[]> {
     const s = seasonNumber || 1;
     const e = episodeNumber || 1;
+    const lang = options.language || 'uk';
 
     await Promise.race([
-      ensureIds(media).then(() => resolveUaServer(media, s)),
+      ensureIds(media).then(() =>
+        lang === 'uk' || lang === 'ru' ? resolveUaServer(media, s) : Promise.resolve(null)
+      ),
       new Promise((r) => setTimeout(() => r(null), 3800)),
     ]);
 
-    let servers = buildServers(media, s, e);
+    let servers = buildServers(media, s, e, lang);
     let healthMap = new Map<string, ServerHealth>();
 
     if (options.withHealth) {
       healthMap = await probeServers(servers, (srv, h) => options.onHealth?.(srv.id, h));
-      servers = orderByHealth(servers, healthMap);
+      servers = orderByHealth(servers, healthMap, lang);
     }
 
     return servers.map((srv) => toSource(media, srv, servers, s, e, healthMap.get(srv.id)));

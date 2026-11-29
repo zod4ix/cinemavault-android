@@ -1,6 +1,6 @@
 import { httpGetJson } from './tmdb';
 
-export const APP_VERSION = '3.7.6';
+export const APP_VERSION = '3.7.7';
 export const GITHUB_REPO = 'zod4ix/cinemavault-android';
 export const DEFAULT_APK_URL = `https://github.com/${GITHUB_REPO}/raw/main/CinemaVault-PRO-v${APP_VERSION}.apk`;
 export const DEFAULT_WIN_URL = `https://github.com/${GITHUB_REPO}/releases/download/v${APP_VERSION}/CinemaVault-PRO-v${APP_VERSION}-Windows.exe`;
@@ -133,11 +133,10 @@ export const updaterService = {
     let winDownloadUrl = DEFAULT_WIN_URL;
     let releasePageUrl = GITHUB_RELEASE_PAGE;
     let releaseNotes =
-      '• 🚀 ОФІЦІЙНИЙ РЕЛІЗ 3.7.6: МАКСИМАЛЬНЕ ПРИСКОРЕННЯ ANDROID TV (НАТИВНИЙ EXOPLAYER MEDIA3 + ПРЯМІ HLS-ПОТОКИ), УСІ СПОРТИВНІ ПОДІЇ ЗІ СТАБІЛЬНИМ ВІДЕО ТА ЛЕГКИЙ 60 FPS ІНТЕРФЕЙС:\n' +
-      '• ⚡ НАТИВНИЙ EXOPLAYER MEDIA3 ДЛЯ ANDROID TV / ПРОЄКТОРІВ: пряме апаратне відтворення HLS-потоків із Video Tunneling (0% навантаження WebView), миттєвим вибором української озвучки та субтитрів без iframe-прослойки.\n' +
-      '• 🚀 ПРЯМИЙ ЕКСТРАКТОР ПОТОКІВ 1080p: автоматичне витягування прямих master.m3u8 потоків, прискорені паралельні дзеркала, усунення дублювання запитів та блокування реклами на рівні мережі.\n' +
-      '• 🏆 СПОРТ LIVE 24/7 — 100% ПОДІЙ З ВІДЕО: виправлено StreamFree 1080p та прямий HLS-резолвер, розумний пошук матчів по командах та миттєве автоперемикання на перевірені Cloud CDN HLS потоки.\n' +
-      '• 🎨 ЛЕГКИЙ 60 FPS UI НА ВСІХ ДЕВАЙСАХ: оптимізовано навігацію пультом (D-Pad), зменшено навантаження на GPU телевізорів (TCL / Smart TV) та оптимізовано пам\'ять.';
+      '• 🚀 ОФІЦІЙНИЙ РЕЛІЗ 3.7.7: ІДЕАЛЬНЕ ВИЗНАЧЕННЯ ОЗВУЧКИ ТА ПОВНА ПІДТРИМКА МОВИ ДОДАТКУ (UK / EN / PL / ES / RU):\n' +
+      '• 🎙️ ТОЧНИЙ ВИБІР ДОРІЖКИ БЕЗ ПЛУТАНИНИ: виправлено автовибір української доріжки в HDRezka, HLS.js та нативному ExoPlayer (звірка мови й мітки треку замість сліпого індексу).\n' +
+      '• 🌐 СОРТУВАННЯ ПЛЕЄРІВ ПІД МОВУ ДОДАТКУ: сервери, стартовий плеєр, озвучка та торренти автоматично підлаштовуються під вибрану мову (Українська, English, Polski, Español, Русский).\n' +
+      '• 🇵🇱🇪🇸 НОВІ ПОЛЬСЬКІ ТА ІСПАНСЬКІ ДЖЕРЕЛА: чисті мовні фільтри, мультимовні плеєри VidSrc WTF, VidNest, VidFast PRO, MultiEmbed, VidRock та регіональні PL/ES торрент-трекери (BestTorrents, MejorTorrent, Cinecalidad, Knaben).';
     let publishedAt = new Date().toISOString().slice(0, 10);
 
     try {

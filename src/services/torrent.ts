@@ -1,4 +1,6 @@
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { MediaItem, TorrentItem } from '../types/movie';
+import type { SupportedLanguage } from '../i18n/translations';
 import { httpGetJson } from './tmdb';
 import { ensureIds, isSeriesLike } from './servers';
 
@@ -45,16 +47,31 @@ function qualityFromName(name: string): string {
 function audioHint(name: string): string {
   const n = name.toLowerCase();
   const tags: string[] = [];
-  if (/🇺🇦|ukr|ukrainian|\bua\b|укр|толока|hurtom|ashdi|uakino/.test(n)) tags.push('🇺🇦 UA');
+  if (/🇺🇦|ukr|ukrainian|\bua\b|укр|толока|toloka|hurtom|ashdi|uakino/.test(n)) tags.push('🇺🇦 UA');
   if (/🇬🇧|🇺🇸|\beng\b|english/.test(n)) tags.push('🇬🇧 EN');
-  if (/🇵🇱|\bpol\b|polish|lektor|napisy|\bpl\b/.test(n)) tags.push('🇵🇱 PL');
-  if (/🇪🇸|🇲🇽|\besp\b|spanish|latino|castellano|\bes\b/.test(n)) tags.push('🇪🇸 ES');
+  if (/🇵🇱|\bpol\b|polish|lektor|dubbing\s*pl|napisy\s*pl|\bpl\b|besttorrents/.test(n)) tags.push('🇵🇱 PL');
+  if (/🇪🇸|🇲🇽|\besp\b|spanish|español|espanol|latino|dual-?lat|castellano|\bes\b|cinecalidad|mejortorrent|wolfmax4k/.test(n)) tags.push('🇪🇸 ES');
   if (/multi|dual/.test(n)) tags.push('🌐 MULTI');
-  if (/🇷🇺|rus|\bru\b|дубляж|lostfilm|hdrezka|rezka/.test(n)) tags.push('RU');
+  if (/🇷🇺|rus|\bru\b|дубляж|дублирован|lostfilm|hdrezka|rezka/.test(n)) tags.push('RU');
   if (/atmos/.test(n)) tags.push('Atmos');
   else if (/ddp5|dd5|5\.1|dts|truehd/.test(n)) tags.push('5.1');
   if (/\bsubs?\b|esub|mvo/.test(n)) tags.push('SUB');
   return tags.length > 0 ? Array.from(new Set(tags)).join(' • ') : '🇬🇧 EN • 🌐 MULTI';
+}
+
+export function matchesTorrentFilter(tItem: TorrentItem, filter: string): boolean {
+  if (filter === 'all') return true;
+  const combined = `${tItem.audio} ${tItem.title} ${tItem.quality} ${tItem.tracker}`.toLowerCase();
+  if (filter === 'ua') return /🇺🇦|\bua\b|ukr|укр|толока|hurtom/.test(combined);
+  if (filter === '4k') return /\b4k\b|2160/.test(combined);
+  if (filter === 'en') return /🇬🇧|🇺🇸|\ben\b|\beng\b|english/.test(combined);
+  if (filter === 'pl') return /🇵🇱|\bpl\b|\bpol\b|polish|lektor|napisy|besttorrents/.test(combined);
+  if (filter === 'es')
+    return /🇪🇸|🇲🇽|\bes\b|\besp\b|spanish|español|espanol|latino|castellano|cinecalidad|mejortorrent|wolfmax4k/.test(
+      combined
+    );
+  if (filter === 'multi') return /\bmulti\b|\bdual\b/.test(combined);
+  return true;
 }
 
 const QUALITY_RANK: Record<string, number> = {
@@ -71,20 +88,23 @@ const torrentCache = new Map<string, { at: number; items: TorrentItem[] }>();
 const CACHE_TTL = 10 * 60 * 1000;
 
 /**
- * 1. Torrentio Global Multi-Tracker Indexer (1337x, TPB, RARBG, RuTracker, Rutor, Nyaa, TorrentGalaxy, YTS, EZTV)
+ * 1. Torrentio Global & Regional Multi-Tracker Indexer
+ *    (1337x, TPB, RARBG, BestTorrents PL, MejorTorrent/Wolfmax4K/Cinecalidad ES, RuTracker, Rutor, YTS, EZTV)
  */
 async function fromTorrentio(
   imdb: string,
   series: boolean,
   season?: number,
-  episode?: number
+  episode?: number,
+  providers?: string
 ): Promise<TorrentItem[]> {
   try {
     const cleanImdb = imdb.startsWith('tt') ? imdb : `tt${imdb}`;
     const path = series
       ? `series/${cleanImdb}:${season || 1}:${episode || 1}.json`
       : `movie/${cleanImdb}.json`;
-    const data = await httpGetJson(`https://torrentio.strem.fun/stream/${path}`, 6500);
+    const prefix = providers ? `providers=${providers}/` : '';
+    const data = await httpGetJson(`https://torrentio.strem.fun/${prefix}stream/${path}`, 6500);
     const streams: any[] = Array.isArray(data?.streams) ? data.streams : [];
     if (streams.length === 0) return [];
 
@@ -107,7 +127,7 @@ async function fromTorrentio(
           ? trackerMatch[1].trim().slice(0, 18)
           : rawName.replace(/Torrentio\s*/i, '').trim() || 'P2P Swarm';
 
-        const combinedText = `${rawName} ${releaseTitle} ${metaLine}`;
+        const combinedText = `${rawName} ${releaseTitle} ${metaLine} ${tracker}`;
         return {
           id: `tio-${s.infoHash}-${idx}`,
           title: releaseTitle,
@@ -119,6 +139,63 @@ async function fromTorrentio(
           quality: qualityFromName(combinedText),
           audio: audioHint(combinedText),
           dateAdded: '',
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 1b. Knaben Public DHT/Tracker JSON Search (great for PL / ES / EN multi-tracker fallback)
+ */
+async function fromKnaben(query: string): Promise<TorrentItem[]> {
+  if (!query || query.trim().length < 2) return [];
+  try {
+    const body = { query: query.trim(), size: 15, order_by: 'seeders' };
+    let json: any = null;
+    if (Capacitor.isNativePlatform()) {
+      const r = await CapacitorHttp.post({
+        url: 'https://api.knaben.org/v1',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        data: body,
+        connectTimeout: 4500,
+        readTimeout: 4500,
+      });
+      json = typeof r.data === 'string' ? JSON.parse(r.data) : r.data;
+    } else {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 4500);
+      try {
+        const res = await fetch('https://api.knaben.org/v1', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify(body),
+          signal: ctrl.signal,
+        });
+        if (res.ok) json = await res.json();
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    const hits: any[] = Array.isArray(json?.hits) ? json.hits : [];
+    return hits
+      .filter((h) => h && typeof h.title === 'string' && (h.magnetUrl || h.hash))
+      .map((h): TorrentItem => {
+        const name = String(h.title);
+        const magnet = h.magnetUrl || magnetFor(String(h.hash), name);
+        return {
+          id: `kn-${h.id || h.hash || Math.random().toString(36).slice(2)}`,
+          title: name,
+          tracker: String(h.cachedOrigin || h.tracker || 'Knaben').slice(0, 18),
+          size: fmtSize(Number(h.bytes)),
+          seeds: Number(h.seeders) || 0,
+          peers: Number(h.peers) || 0,
+          magnet,
+          quality: qualityFromName(name),
+          audio: audioHint(name),
+          dateAdded: h.date ? String(h.date).slice(0, 10) : '',
         };
       });
   } catch {
@@ -248,18 +325,57 @@ async function fromEztv(imdb: string, season?: number, episode?: number): Promis
   return [];
 }
 
+function sortTorrentsForLanguage(
+  list: TorrentItem[],
+  appLanguage: SupportedLanguage = 'uk'
+): TorrentItem[] {
+  const prefMarker =
+    appLanguage === 'pl'
+      ? '🇵🇱'
+      : appLanguage === 'es'
+        ? '🇪🇸'
+        : appLanguage === 'en'
+          ? '🇬🇧'
+          : appLanguage === 'ru'
+            ? 'RU'
+            : '🇺🇦';
+
+  return [...list]
+    .filter((t) => t.seeds > 0)
+    .sort((a, b) => {
+      // 1. Prioritize releases matching the selected app language
+      const aPref = a.audio.includes(prefMarker) ? 0 : 1;
+      const bPref = b.audio.includes(prefMarker) ? 0 : 1;
+      if (aPref !== bPref) return aPref - bPref;
+
+      // 2. Prioritize healthy seeders (>= 5 seeds) over very low seeders
+      const aHealthy = a.seeds >= 5 ? 0 : 1;
+      const bHealthy = b.seeds >= 5 ? 0 : 1;
+      if (aHealthy !== bHealthy) return aHealthy - bHealthy;
+
+      // 3. Quality rank
+      const q = (QUALITY_RANK[a.quality] ?? 5) - (QUALITY_RANK[b.quality] ?? 5);
+      if (q !== 0) return q;
+
+      // 4. Higher seeders
+      return b.seeds - a.seeds;
+    })
+    .slice(0, 50);
+}
+
 export const torrentService = {
   /**
    * Multi-Engine P2P Torrent Search:
-   * Combines Torrentio (1337x/RARBG/RuTracker/Hurtom/Nyaa) + ThePirateBay + YTS + EZTV.
-   * Prioritizes Ukrainian (🇺🇦 UA) and multi-language high-seed streams.
+   * Combines Torrentio (Global + Regional PL/ES/RU trackers) + Knaben + ThePirateBay + YTS + EZTV.
+   * Prioritizes streams matching the active appLanguage (uk / en / pl / es / ru).
    */
   async searchTorrents(
     media: MediaItem,
     seasonNumber?: number,
-    episodeNumber?: number
+    episodeNumber?: number,
+    appLanguage: SupportedLanguage = 'uk'
   ): Promise<TorrentItem[]> {
-    const cacheKey = `${media.id}-s${seasonNumber || 0}e${episodeNumber || 0}`;
+    const cacheKey = `${media.id}-s${seasonNumber || 0}e${episodeNumber || 0}-${appLanguage}`;
     const hit = torrentCache.get(cacheKey);
     if (hit && Date.now() - hit.at < CACHE_TTL && hit.items.length > 0) {
       return hit.items;
@@ -278,8 +394,21 @@ export const torrentService = {
     const tasks: Promise<TorrentItem[]>[] = [];
 
     if (ids.imdb) {
-      // 1. Torrentio multi-tracker (includes UA, EN, PL, ES, RU, Anime Nyaa)
+      // 1. Torrentio global multi-tracker
       tasks.push(fromTorrentio(ids.imdb, series, seasonNumber, episodeNumber));
+      // 1b. Dedicated Polish (BestTorrents) + Spanish (MejorTorrent, Wolfmax4K, Cinecalidad, Comando, BluDV) Torrentio query
+      tasks.push(
+        fromTorrentio(
+          ids.imdb,
+          series,
+          seasonNumber,
+          episodeNumber,
+          'besttorrents,mejortorrent,wolfmax4k,cinecalidad,comando,bludv'
+        )
+      );
+      if (appLanguage === 'uk' || appLanguage === 'ru') {
+        tasks.push(fromTorrentio(ids.imdb, series, seasonNumber, episodeNumber, 'rutracker,rutor'));
+      }
 
       if (series) {
         tasks.push(fromEztv(ids.imdb, seasonNumber, episodeNumber));
@@ -299,12 +428,22 @@ export const torrentService = {
       tasks.push(fromApibay(`${origTitle}${series ? sTag : ` ${media.year || ''}`}`));
     }
 
-    // Also search Ukrainian / localized releases specifically
+    // Localized & regional search queries via Knaben & Apibay
     if (localTitle && localTitle.toLowerCase() !== origTitle.toLowerCase()) {
       tasks.push(fromApibay(`${localTitle} ${media.year || ''}`));
     }
     if (origTitle) {
-      tasks.push(fromApibay(`${origTitle} ukr`));
+      if (appLanguage === 'pl') {
+        tasks.push(fromKnaben(`${origTitle} PL`));
+        tasks.push(fromApibay(`${origTitle} PL`));
+      } else if (appLanguage === 'es') {
+        tasks.push(fromKnaben(`${origTitle} Castellano`));
+        tasks.push(fromKnaben(`${origTitle} Latino`));
+        tasks.push(fromApibay(`${origTitle} Castellano`));
+        tasks.push(fromApibay(`${origTitle} Latino`));
+      } else if (appLanguage === 'uk') {
+        tasks.push(fromApibay(`${origTitle} ukr`));
+      }
     }
 
     const results = (await Promise.all(tasks.map((p) => p.catch(() => [] as TorrentItem[])))).flat();
@@ -319,27 +458,7 @@ export const torrentService = {
       return true;
     });
 
-    const sorted = unique
-      .filter((t) => t.seeds > 0)
-      .sort((a, b) => {
-        // 1. Prioritize Ukrainian audio releases at the top!
-        const aUa = a.audio.includes('🇺🇦') ? 0 : 1;
-        const bUa = b.audio.includes('🇺🇦') ? 0 : 1;
-        if (aUa !== bUa) return aUa - bUa;
-
-        // 2. Prioritize healthy seeders (>= 5 seeds) over very low seeders
-        const aHealthy = a.seeds >= 5 ? 0 : 1;
-        const bHealthy = b.seeds >= 5 ? 0 : 1;
-        if (aHealthy !== bHealthy) return aHealthy - bHealthy;
-
-        // 3. Quality rank
-        const q = (QUALITY_RANK[a.quality] ?? 5) - (QUALITY_RANK[b.quality] ?? 5);
-        if (q !== 0) return q;
-
-        // 4. Higher seeders
-        return b.seeds - a.seeds;
-      })
-      .slice(0, 45);
+    const sorted = sortTorrentsForLanguage(unique, appLanguage);
 
     if (sorted.length > 0) {
       torrentCache.set(cacheKey, { at: Date.now(), items: sorted });

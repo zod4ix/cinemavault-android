@@ -1,9 +1,13 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import type { SupportedLanguage } from '../i18n/translations';
+
+export type TrackLangCode = 'uk' | 'en' | 'pl' | 'es' | 'ru' | 'other';
 
 export interface ExtractedAudioTrack {
   index: number;
   name: string;
   isUkrainian: boolean;
+  lang: TrackLangCode;
 }
 
 export interface ExtractedSubtitle {
@@ -24,7 +28,53 @@ const MOBILE_UA =
   'Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 
 const UKR_VOICE_REGEX =
-  /(укр|ukr|ua\b|uateam|1\+1|новий|ictv|стб|цікава|незламн|двохголос.*укр|дубл.*укр|багатоголос.*укр|озвуч.*укр)/i;
+  /(укр|ukr|\bua\b|uateam|1\+1|2\+2|новий|ictv|стб|тет|суспільн|цікава|незламн|postmodern|le\s?doyen|tak\s?treba|dniprofilm|дніпро|толока|hurtom|гуртом|кінопаб|bambooua|fanvox|незупиняй|бабай|melodic|gwean|двохголос.*укр|дубл.*укр|багатоголос.*укр|озвуч.*укр)/i;
+const EN_VOICE_REGEX =
+  /(eng|english|original|оригінал|оригинал|\ben\b)/i;
+const PL_VOICE_REGEX =
+  /(pol|polski|polish|lektor|dubbing\s*pl|napisy\s*pl|\bpl\b)/i;
+const ES_VOICE_REGEX =
+  /(esp|español|espanol|spanish|latino|castellano|\bes\b)/i;
+const RU_VOICE_REGEX =
+  /(рус|rus|\bru\b|дублирован|дубляж|lostfilm|hdrezka|red head|jaskier|newstudio|kubik|кубик|пифагор|rhs|tvshows|baibako|alexfilm|сыендук|coldfilm|одноголос)/i;
+
+export function detectTrackLang(name: string): TrackLangCode {
+  if (UKR_VOICE_REGEX.test(name)) return 'uk';
+  if (PL_VOICE_REGEX.test(name)) return 'pl';
+  if (ES_VOICE_REGEX.test(name)) return 'es';
+  if (EN_VOICE_REGEX.test(name)) return 'en';
+  if (RU_VOICE_REGEX.test(name)) return 'ru';
+  return 'other';
+}
+
+export function selectPreferredAudioIndex(
+  audioTracks: ExtractedAudioTrack[],
+  appLanguage: SupportedLanguage = 'uk'
+): number {
+  if (!audioTracks || audioTracks.length === 0) return -1;
+  const target: TrackLangCode = appLanguage;
+  const exact = audioTracks.find((t) => t.lang === target);
+  if (exact) return exact.index;
+
+  // For Polish/Spanish on RU/UA-heavy mirrors where PL/ES isn't present, prefer Original/English over Russian
+  if (appLanguage === 'pl' || appLanguage === 'es') {
+    const orig = audioTracks.find((t) => t.lang === 'en');
+    if (orig) return orig.index;
+  }
+
+  return -1;
+}
+
+export function withLanguagePreference(
+  res: ExtractedStreamResult | null,
+  appLanguage: SupportedLanguage = 'uk'
+): ExtractedStreamResult | null {
+  if (!res) return null;
+  return {
+    ...res,
+    preferredAudioIndex: selectPreferredAudioIndex(res.audioTracks, appLanguage),
+  };
+}
 
 const CACHE_TTL_MS = 20 * 60 * 1000;
 const streamCache = new Map<string, { data: ExtractedStreamResult; at: number }>();
@@ -148,26 +198,30 @@ function extractBalancedJsonObject(source: string, startIdx: number): string | n
   return null;
 }
 
-function mapAudioTracks(names: unknown): {
+function mapAudioTracks(
+  names: unknown,
+  appLanguage: SupportedLanguage = 'uk'
+): {
   audioTracks: ExtractedAudioTrack[];
   preferredAudioIndex: number;
 } {
   if (!Array.isArray(names)) return { audioTracks: [], preferredAudioIndex: -1 };
   const audioTracks: ExtractedAudioTrack[] = names
     .map((raw, idx) => {
-      const name = String(raw || `Track ${idx + 1}`).trim();
+      const name = String(raw || '').trim();
+      const lang = detectTrackLang(name);
       return {
         index: idx,
         name,
-        isUkrainian: UKR_VOICE_REGEX.test(name),
+        isUkrainian: lang === 'uk',
+        lang,
       };
     })
-    .filter((t) => Boolean(t.name));
+    .filter((t) => Boolean(t.name) && !/^delete$/i.test(t.name));
 
-  const ukr = audioTracks.find((t) => t.isUkrainian);
   return {
     audioTracks,
-    preferredAudioIndex: ukr ? ukr.index : -1,
+    preferredAudioIndex: selectPreferredAudioIndex(audioTracks, appLanguage),
   };
 }
 
@@ -327,7 +381,8 @@ export function isRezkaDirectMirrorUrl(url?: string): boolean {
 export function getCachedExtractedStream(
   embedUrl: string,
   season = 1,
-  episode = 1
+  episode = 1,
+  appLanguage: SupportedLanguage = 'uk'
 ): ExtractedStreamResult | null {
   try {
     const u = new URL(embedUrl, 'https://localhost');
@@ -336,7 +391,9 @@ export function getCachedExtractedStream(
     const keyPart = imdbMatch ? imdbMatch[1] : u.pathname;
     const cacheKey = `${host}:${keyPart}:s${season}e${episode}`;
     const hit = streamCache.get(cacheKey);
-    if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.data;
+    if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
+      return withLanguagePreference(hit.data, appLanguage);
+    }
   } catch {
     // ignore
   }
@@ -352,7 +409,8 @@ export async function extractDirectStreamFromEmbedUrl(
   embedUrl: string,
   season = 1,
   episode = 1,
-  timeoutMs = 2400
+  timeoutMs = 2400,
+  appLanguage: SupportedLanguage = 'uk'
 ): Promise<ExtractedStreamResult | null> {
   if (!embedUrl || !embedUrl.startsWith('http')) return null;
 
@@ -371,11 +429,11 @@ export async function extractDirectStreamFromEmbedUrl(
   const cacheKey = `${host}:${keyPart}:s${season}e${episode}`;
   const cached = streamCache.get(cacheKey);
   if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
-    return cached.data;
+    return withLanguagePreference(cached.data, appLanguage);
   }
 
   const pending = inflightRequests.get(cacheKey);
-  if (pending) return pending;
+  if (pending) return withLanguagePreference(await pending, appLanguage);
 
   const task = (async () => {
     const res = await fetchHtmlOrJson(embedUrl, timeoutMs);
@@ -385,7 +443,7 @@ export async function extractDirectStreamFromEmbedUrl(
 
   inflightRequests.set(cacheKey, task);
   try {
-    return await task;
+    return withLanguagePreference(await task, appLanguage);
   } finally {
     inflightRequests.delete(cacheKey);
   }
@@ -424,13 +482,16 @@ export async function extractDirectStreamByImdb(
   imdbId: string,
   season = 1,
   episode = 1,
-  isSeries = false
+  isSeries = false,
+  appLanguage: SupportedLanguage = 'uk'
 ): Promise<ExtractedStreamResult | null> {
   if (!imdbId || !imdbId.startsWith('tt')) return null;
 
   for (const host of REZKA_MIRROR_HOSTS) {
     const cached = streamCache.get(`${host}:${imdbId}:s${season}e${episode}`);
-    if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.data;
+    if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
+      return withLanguagePreference(cached.data, appLanguage);
+    }
   }
 
   const buildUrl = (host: string) =>
@@ -443,14 +504,15 @@ export async function extractDirectStreamByImdb(
     buildUrl(REZKA_MIRROR_HOSTS[0]),
     season,
     episode,
-    2200
+    2200,
+    appLanguage
   );
   if (primary) return primary;
 
   // Otherwise race remaining 3 mirrors and take the first valid stream
   return raceFirstNonNull(
     REZKA_MIRROR_HOSTS.slice(1).map((h) =>
-      extractDirectStreamFromEmbedUrl(buildUrl(h), season, episode, 2400)
+      extractDirectStreamFromEmbedUrl(buildUrl(h), season, episode, 2400, appLanguage)
     )
   );
 }

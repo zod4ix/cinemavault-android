@@ -55,6 +55,7 @@
       var season = params.get('season') || '';
       var episode = params.get('episode') || '';
       var mirror = params.get('mirror') || '';
+      var appLang = (params.get('appLang') || 'uk').toLowerCase();
       var reportedFatal = false;
 
       function notifyFatal(reason) {
@@ -132,10 +133,47 @@
         var isSeries = Boolean(season && episode);
         var seQuery = isSeries ? ('?season=' + encodeURIComponent(season) + '&episode=' + encodeURIComponent(episode)) : '';
 
-        var pUakino = (mirror === 'uakino' || !mirror) ? resolveUakinoOrAshdi() : Promise.resolve([]);
+        var preferGlobalFirst = !mirror && (appLang === 'en' || appLang === 'pl' || appLang === 'es');
+        var pUakino = (mirror === 'uakino' || (!mirror && !preferGlobalFirst)) ? resolveUakinoOrAshdi() : Promise.resolve([]);
 
         pUakino.then(function (uaResolvedList) {
           var candidates = [];
+
+          if (preferGlobalFirst) {
+            var langQ = (appLang === 'pl' || appLang === 'es') ? ('&lang=' + appLang) : '';
+            if (tmdb) {
+              candidates.push(
+                isSeries
+                  ? 'https://vidlink.pro/tv/' + tmdb + '/' + season + '/' + episode + '?primaryColor=e50914&autoplay=true' + langQ
+                  : 'https://vidlink.pro/movie/' + tmdb + '?primaryColor=e50914&autoplay=true' + langQ
+              );
+              if (appLang === 'pl') {
+                candidates.push(
+                  isSeries
+                    ? 'https://vidsrc.wtf/api/2/tv/?id=' + tmdb + '&s=' + season + '&e=' + episode
+                    : 'https://vidsrc.wtf/api/2/movie/?id=' + tmdb
+                );
+              } else if (appLang === 'es') {
+                candidates.push(
+                  isSeries
+                    ? 'https://vidsrc.wtf/api/3/tv/?id=' + tmdb + '&s=' + season + '&e=' + episode
+                    : 'https://vidsrc.wtf/api/3/movie/?id=' + tmdb
+                );
+              }
+              candidates.push(
+                isSeries
+                  ? 'https://vidsrc.su/embed/tv/' + tmdb + '/' + season + '/' + episode + (langQ ? ('?' + langQ.slice(1)) : '')
+                  : 'https://vidsrc.su/embed/movie/' + tmdb + (langQ ? ('?' + langQ.slice(1)) : '')
+              );
+            }
+            if (imdb) {
+              candidates.push(
+                isSeries
+                  ? 'https://vidsrc.to/embed/tv/' + imdb + '/' + season + '/' + episode
+                  : 'https://vidsrc.to/embed/movie/' + imdb
+              );
+            }
+          }
 
           if (mirror === 'uakino') {
             for (var uIdx = 0; uIdx < uaResolvedList.length; uIdx++) {

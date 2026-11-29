@@ -280,11 +280,11 @@ const SUBFRAME_PLAYER_BRIDGE_JS = `(function(){
   }
 
   function getLangRegex(lang){
-    if(lang==='en')return /(eng|english|original|оригінал|оригинал|🇬🇧|🇺🇸)/i;
-    if(lang==='pl')return /(pol|polski|lektor|napisy|🇵🇱|\bpl\b)/i;
-    if(lang==='es')return /(esp|español|espanol|latino|castellano|🇪🇸|\bes\b)/i;
-    if(lang==='ru')return /(рус|rus|дубляж|lostfilm|hdrezka|red head|jaskier)/i;
-    return /(укр|ukr|ua\b|укра|дубляж|ashdi|дніпро|dnipro|толока|бабай|так треба|постмодерн)/i;
+    if(lang==='en')return /(eng|english|original|оригінал|оригинал|🇬🇧|🇺🇸|\ben\b)/i;
+    if(lang==='pl')return /(pol|polski|polish|lektor|napisy\s*pl|dubbing\s*pl|🇵🇱|\bpl\b)/i;
+    if(lang==='es')return /(esp|español|espanol|spanish|latino|castellano|🇪🇸|\bes\b)/i;
+    if(lang==='ru')return /(рус|rus|\bru\b|дублирован|дубляж|lostfilm|hdrezka|red head|jaskier)/i;
+    return /(укр|ukr|\bua\b|укра|1\+1|2\+2|новий|ictv|стб|ashdi|дніпро|dnipro|толока|hurtom|бабай|так треба|постмодерн|le\s?doyen|цікава|дубл.*укр)/i;
   }
 
   function tryAutoSelectPreferredVoice(){
@@ -470,7 +470,8 @@ const SUBFRAME_PLAYER_BRIDGE_JS = `(function(){
     }
     else if(cmd==='preferLanguage'){
       if(d.lang){
-        preferredLang=String(d.lang).toLowerCase();
+        var nl=String(d.lang).toLowerCase();
+        preferredLang=(nl==='uk')?'ua':nl;
         langAutoAttempts=0;
         langAutoSelected=false;
         tryAutoSelectPreferredVoice();
@@ -887,7 +888,7 @@ function setupIpcHandlers() {
     // On desktop, map .apk download links to the corresponding desktop installer on GitHub Releases
     if (targetUrl.toLowerCase().endsWith('.apk')) {
       const verMatch = targetUrl.match(/v?(\d+\.\d+\.\d+)/i);
-      const ver = verMatch ? verMatch[1] : '3.7.6';
+      const ver = verMatch ? verMatch[1] : '3.7.7';
       targetUrl = `https://github.com/zod4ix/cinemavault-android/releases/download/v${ver}/CinemaVault-PRO-v${ver}-Windows.exe`;
     }
     downloadAndInstallDesktopUpdate(targetUrl);
@@ -1105,7 +1106,7 @@ function getDesktopTelemetryObject() {
       manufacturer: 'Apple',
       model: `${cpuModel} (${ramGb} GB RAM)`,
       arch,
-      appVersion: '3.7.6',
+      appVersion: '3.7.7',
       isFirstInstall,
       installedAt,
     };
@@ -1156,7 +1157,7 @@ function getDesktopTelemetryObject() {
     manufacturer: cpuBrand,
     model: `${cpuModel} (${ramGb} GB RAM)`,
     arch,
-    appVersion: '3.7.6',
+    appVersion: '3.7.7',
     isFirstInstall,
     installedAt,
   };
@@ -1187,7 +1188,7 @@ async function createWindow() {
     minHeight: 600,
     show: !isVerifyMode,
     backgroundColor: '#07090e',
-    title: 'CinemaVault PRO v3.7.6',
+    title: 'CinemaVault PRO v3.7.7',
     icon: path.join(__dirname, winIconFile),
     autoHideMenuBar: true,
     fullscreenable: true,
@@ -1418,7 +1419,7 @@ if (!gotTheLock) {
               headers: {
                 'Content-Type': 'application/json',
                 'Content-Length': Buffer.byteLength(body),
-                'User-Agent': 'CinemaVault-PRO-Desktop/3.7.6',
+                'User-Agent': 'CinemaVault-PRO-Desktop/3.7.7',
               },
               timeout: 7000,
             },

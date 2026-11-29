@@ -1,12 +1,32 @@
-# 🎬 CinemaVault PRO v3.7.6 (Native Media3 ExoPlayer, Direct 1080p HLS Extraction & Guaranteed Sports Streams)
+# 🎬 CinemaVault PRO v3.7.7 (Smart Multi-Language Audio, App-Language Auto-Sorting & PL/ES Sources)
 
-> **Автономний мультиплатформний онлайн-кінотеатр та спортивний хаб «для своїх»**: оптимізований під **Smart TV (TCL, Android TV / Google TV / TV-бокси / проєктори)**, пульти дистанційного керування (2D Spatial D-Pad), **пульти-указки (Air Mouse / гіроскоп)**, планшети, смартфони, комп'ютерні миші та клавіатури. Без реклами, з апаратним **Native ExoPlayer (Media3)**, прямим витягуванням `master.m3u8` потоків 1080p, окремим потужним комбайном **🔴 Спорт Live 24/7 (NBA, Футбол, АПЛ, NHL, Формула 1, Бокс/UFC, Теніс)**, **15+ джерелами (HDRezka на чолі списку + UAKino одразу після HDRezka)**, P2P-торрентами, самовідновленням (`Self-Healing Engine`), GitHub Auto-Updater та крос-девайс екосистемою синхронізації в реальному часі.
+> **Автономний мультиплатформний онлайн-кінотеатр та спортивний хаб «для своїх»**: оптимізований під **Smart TV (TCL, Android TV / Google TV / TV-бокси / проєктори)**, пульти дистанційного керування (2D Spatial D-Pad), **пульти-указки (Air Mouse / гіроскоп)**, планшети, смартфони, комп'ютерні миші та клавіатури. Без реклами, з апаратним **Native ExoPlayer (Media3)**, прямим витягуванням `master.m3u8` потоків 1080p, розумним мультимовним вибором озвучки (`uk` / `en` / `pl` / `es` / `ru`), окремим комбайном **🔴 Спорт Live 24/7**, **20+ джерелами (HDRezka, UAKino, VidSrc WTF, VidNest, VidFast PRO, MultiEmbed, VidLink, VidRock)**, регіональними P2P-торрентами (`Torrentio` + `Knaben`), самовідновленням (`Self-Healing Engine`), GitHub Auto-Updater та крос-девайс екосистемою синхронізації в реальному часі.
 
-## 📲 Завантажити актуальну версію v3.7.6 (Android & Windows)
-- **[Завантажити CinemaVault-PRO-v3.7.6-Windows.exe (Windows 10/11 Інсталятор)](https://github.com/zod4ix/cinemavault-android/releases/download/v3.7.6/CinemaVault-PRO-v3.7.6-Windows.exe)** *(Офіційна збірка v3.7.6 для Windows із плавним автооновленням, брендовим логотипом, прямими HLS потоками та апаратним відтворенням 4K/HLS)*
-- **[Завантажити CinemaVault-PRO-v3.7.6.apk (Android / Smart TV / Проєктори)](https://github.com/zod4ix/cinemavault-android/raw/main/CinemaVault-PRO-v3.7.6.apk)** *(Найновіша актуальна версія v3.7.6 з нативним ExoPlayer Media3 для Smart TV, TCL, проєкторів, планшетів та смартфонів)*
+## 📲 Завантажити актуальну версію v3.7.7 (Android & Windows)
+- **[Завантажити CinemaVault-PRO-v3.7.7-Windows.exe (Windows 10/11 Інсталятор)](https://github.com/zod4ix/cinemavault-android/releases/download/v3.7.7/CinemaVault-PRO-v3.7.7-Windows.exe)** *(Офіційна збірка v3.7.7 для Windows із плавним автооновленням, брендовим логотипом, прямими HLS потоками та апаратним відтворенням 4K/HLS)*
+- **[Завантажити CinemaVault-PRO-v3.7.7.apk (Android / Smart TV / Проєктори)](https://github.com/zod4ix/cinemavault-android/raw/main/CinemaVault-PRO-v3.7.7.apk)** *(Найновіша актуальна версія v3.7.7 з нативним ExoPlayer Media3 для Smart TV, TCL, проєкторів, планшетів та смартфонів)*
 - **[Офіційний каталог програм Vinegret.net](https://vinegret.net/prostye-poleznye-programmy-dlja-windows/)** *(Корисні програми та утиліти для Windows та Android)*
 - **[Сторінка релізу на GitHub](https://github.com/zod4ix/cinemavault-android/releases/latest)**
+
+---
+
+## 🔥 Що нового у версії v3.7.7 PRO / What's New in v3.7.7
+
+### 🇺🇦 Українською
+1. **🎙️ Точний автовибір озвучки без плутанини (HLS.js + Native ExoPlayer + WebView)**:
+   - Виправлено ситуацію, коли обиралась українська доріжка, а фактично запускалась російська: прибрано хибний збіг на загальне слово «дубляж» у `UKR_VOICE_REGEX`, `MainActivity.java` та `electron/main.cjs`.
+   - Додано зіставлення HLS-треків **за мовою (`LANGUAGE="uk/en/pl/es/ru"`) та ідентифікатором доріжки** з `master.m3u8` (у `VideoPlayer.tsx` та `NativeVideoOverlay.java`), а не сліпий вибір за позиційним індексом.
+2. **🌐 Сортування серверів, стартового плеєра й озвучки під мову додатку (`uk` / `en` / `pl` / `es` / `ru`)**:
+   - Пріоритет серверів (`servers.ts`, `rezka.ts`), початковий вибір плеєра, `kinobox-player.html`, `streamExtractor.ts`, Android ExoPlayer і торренти тепер автоматично підлаштовуються під вибрану в налаштуваннях мову.
+   - Повністю розділено мовні фільтри: російсько-українські балансери більше не потрапляють у `🇬🇧 English`, а `VidLink EN` — в `🇺🇦 Українська`.
+3. **🇵🇱🇪🇸 Окремі польські та іспанські плеєри й торрент-джерела**:
+   - Додано перевірені мультимовні плеєри **VidSrc WTF (Multi-Audio)**, **VidNest (Alfa/Gama)**, **VidFast PRO**, **MultiEmbed**, **VidRock** для польської (`Lektor PL` / `Napisy`) та іспанської (`Latino` / `Castellano`).
+   - Додано регіональні трекери **Torrentio** (`BestTorrents PL`, `MejorTorrent`, `Wolfmax4K`, `Cinecalidad`, `Comando`, `BluDV`, `RuTracker/Rutor`) та пошук **Knaben API** (`api.knaben.org/v1`).
+
+### 🇬🇧 English
+- **Accurate Audio Track Matching**: Fixed Russian dub fallback on Ukrainian streams by removing generic `дубляж` regex matching and verifying `LANGUAGE` + track label metadata directly against `master.m3u8` in both `HLS.js` and Android Media3 `ExoPlayer`.
+- **App-Language Driven Sorting & Playback (`uk` / `en` / `pl` / `es` / `ru`)**: Server order, default player, `streamExtractor`, `ExoPlayer`, `WebView`, `kinobox-player.html`, and P2P torrents now automatically adapt to the active UI language, with clean non-overlapping language filters.
+- **Polish & Spanish Embeds + Regional Torrent Trackers**: Added `VidSrc WTF`, `VidNest`, `VidFast PRO`, `MultiEmbed`, and `VidRock` multi-audio embeds alongside Torrentio regional PL/ES trackers (`BestTorrents`, `MejorTorrent`, `Wolfmax4K`, `Cinecalidad`, `Comando`, `BluDV`) and `Knaben` JSON search.
 
 ---
 

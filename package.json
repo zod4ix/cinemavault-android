@@ -1,14 +1,14 @@
 {
   "name": "cinemavault-app",
   "private": true,
-  "version": "3.7.6",
-  "description": "CinemaVault PRO (Vinegret.Net) — 4K HDR Online Cinema, UAKino & Live Sports",
+  "version": "3.7.7",
+  "description": "CinemaVault PRO (Vinegret.Net) — 4K HDR Online Cinema, Multi-Language Audio & Live Sports",
   "author": {
     "name": "Vinegret.Net (CinemaVault PRO)",
     "url": "https://vinegret.net"
   },
   "homepage": "https://vinegret.net/prostye-poleznye-programmy-dlja-windows/",
-  "releaseNotes": "• 🚀 ОФІЦІЙНИЙ РЕЛІЗ 3.7.6: МАКСИМАЛЬНЕ ПРИСКОРЕННЯ ANDROID TV (НАТИВНИЙ EXOPLAYER MEDIA3 + ПРЯМІ HLS-ПОТОКИ), УСІ СПОРТИВНІ ПОДІЇ ЗІ СТАБІЛЬНИМ ВІДЕО ТА ЛЕГКИЙ 60 FPS ІНТЕРФЕЙС:\n• ⚡ НАТИВНИЙ EXOPLAYER MEDIA3 ДЛЯ ANDROID TV / ПРОЄКТОРІВ: пряме апаратне відтворення HLS-потоків із Video Tunneling (0% навантаження WebView), миттєвим вибором української озвучки та субтитрів без iframe-прослойки.\n• 🚀 ПРЯМИЙ ЕКСТРАКТОР ПОТОКІВ 1080p: автоматичне витягування прямих master.m3u8 потоків, прискорені паралельні дзеркала, усунення дублювання запитів та блокування реклами на рівні мережі.\n• 🏆 СПОРТ LIVE 24/7 — 100% ПОДІЙ З ВІДЕО: виправлено StreamFree 1080p та прямий HLS-резолвер, розумний пошук матчів по командах та миттєве автоперемикання на перевірені Cloud CDN HLS потоки.\n• 🎨 ЛЕГКИЙ 60 FPS UI НА ВСІХ ДЕВАЙСАХ: оптимізовано навігацію пультом (D-Pad), зменшено навантаження на GPU телевізорів (TCL / Smart TV) та оптимізовано пам'ять.",
+  "releaseNotes": "• 🚀 ОФІЦІЙНИЙ РЕЛІЗ 3.7.7: ІДЕАЛЬНЕ ВИЗНАЧЕННЯ ОЗВУЧКИ ТА ПОВНА ПІДТРИМКА МОВИ ДОДАТКУ (UK / EN / PL / ES / RU):\n• 🎙️ ТОЧНИЙ ВИБІР ДОРІЖКИ БЕЗ ПЛУТАНИНИ: виправлено автовибір української доріжки в HDRezka, HLS.js та нативному ExoPlayer (перевірка мови й мітки треку замість сліпого індексу, усунуто помилковий збіг на російський «Дубляж»).\n• 🌐 СОРТУВАННЯ ПЛЕЄРІВ ПІД МОВУ ДОДАТКУ: сервери, стартовий плеєр, озвучка та P2P-торренти тепер автоматично підлаштовуються під вибрану мову інтерфейсу (Українська, English, Polski, Español, Русский).\n• 🇵🇱🇪🇸 НОВІ ПОЛЬСЬКІ ТА ІСПАНСЬКІ ДЖЕРЕЛА: розділено мовні фільтри (EN/UA більше не змішуються), додано мультимовні плеєри VidSrc WTF, VidNest, VidFast PRO, MultiEmbed, VidRock та прямий пошук польських (Lektor PL / BestTorrents) і іспанських (Castellano / Latino / MejorTorrent / Cinecalidad / Knaben) торрентів.",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {

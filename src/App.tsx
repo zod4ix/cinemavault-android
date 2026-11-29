@@ -59,7 +59,7 @@ declare global {
 }
 
 const MainAppContent: React.FC = () => {
-  const { t, tg, title } = useLanguage();
+  const { language, t, tg, title } = useLanguage();
   const [showSplash, setShowSplash] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [searchResults, setSearchResults] = useState<MediaItem[]>([]);
@@ -479,7 +479,8 @@ const MainAppContent: React.FC = () => {
     const syncSources = rezkaService.buildSourcesSync(
       media,
       episode?.seasonNumber,
-      episode?.episodeNumber
+      episode?.episodeNumber,
+      language
     );
     if (syncSources.length > 0) {
       setActivePlayback({
@@ -496,7 +497,8 @@ const MainAppContent: React.FC = () => {
       const syncSources = rezkaService.buildSourcesSync(
         media,
         prog.seasonNumber,
-        prog.episodeNumber
+        prog.episodeNumber,
+        language
       );
       if (syncSources.length > 0) {
         setActivePlayback({

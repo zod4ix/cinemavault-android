@@ -44,6 +44,7 @@ import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -81,8 +82,18 @@ public class NativeVideoOverlay {
     private boolean isLive = false;
     private boolean appliedInitialAudio = false;
     private int preferredAudioIndex = -1;
+    private volatile String preferredAudioLang = "uk";
     private final List<String> audioLabels = new ArrayList<>();
     private int currentResizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT;
+
+    public void setPreferredAudioLang(String lang) {
+        if (TextUtils.isEmpty(lang)) return;
+        String norm = lang.trim().toLowerCase(Locale.US);
+        if ("ua".equals(norm)) norm = "uk";
+        if ("uk".equals(norm) || "en".equals(norm) || "pl".equals(norm) || "es".equals(norm) || "ru".equals(norm)) {
+            this.preferredAudioLang = norm;
+        }
+    }
 
     private final Runnable progressTicker = new Runnable() {
         @Override
@@ -313,7 +324,7 @@ public class NativeVideoOverlay {
 
             trackSelector = new DefaultTrackSelector(activity);
             DefaultTrackSelector.Parameters.Builder paramBuilder = trackSelector.buildUponParameters()
-                .setPreferredAudioLanguage("uk");
+                .setPreferredAudioLanguage(preferredAudioLang);
             if (isTvDevice) {
                 paramBuilder.setTunnelingEnabled(true);
             }
@@ -432,17 +443,92 @@ public class NativeVideoOverlay {
         audioBtn.setVisibility(audioCount > 1 || !audioLabels.isEmpty() ? View.VISIBLE : View.GONE);
     }
 
+    private static boolean langMatches(String fmtLang, String targetLang) {
+        if (TextUtils.isEmpty(fmtLang) || TextUtils.isEmpty(targetLang)) return false;
+        String l = fmtLang.trim().toLowerCase(Locale.US);
+        String t = targetLang.trim().toLowerCase(Locale.US);
+        if ("uk".equals(t)) return "uk".equals(l) || "ukr".equals(l) || "ua".equals(l);
+        if ("en".equals(t)) return "en".equals(l) || "eng".equals(l);
+        if ("pl".equals(t)) return "pl".equals(l) || "pol".equals(l);
+        if ("es".equals(t)) return "es".equals(l) || "spa".equals(l);
+        if ("ru".equals(t)) return "ru".equals(l) || "rus".equals(l);
+        return l.equals(t);
+    }
+
+    private static int extractTrailingIndex(String raw) {
+        if (TextUtils.isEmpty(raw)) return -1;
+        int end = raw.length() - 1;
+        while (end >= 0 && Character.isDigit(raw.charAt(end))) {
+            end--;
+        }
+        if (end < raw.length() - 1) {
+            try {
+                return Integer.parseInt(raw.substring(end + 1));
+            } catch (Exception ignored) {}
+        }
+        return -1;
+    }
+
+    private String flagForLang(String lang) {
+        if ("en".equals(lang)) return "🇬🇧";
+        if ("pl".equals(lang)) return "🇵🇱";
+        if ("es".equals(lang)) return "🇪🇸";
+        if ("ru".equals(lang)) return "🌐";
+        return "🇺🇦";
+    }
+
     private void applyPreferredAudioTrack() {
-        if (player == null || trackSelector == null || preferredAudioIndex < 0) return;
+        if (player == null || trackSelector == null) return;
         Tracks tracks = player.getCurrentTracks();
         List<TrackSelectionEntry> entries = collectTrackEntries(tracks, C.TRACK_TYPE_AUDIO);
-        if (preferredAudioIndex < entries.size()) {
-            TrackSelectionEntry target = entries.get(preferredAudioIndex);
+        if (entries.isEmpty()) return;
+
+        TrackSelectionEntry target = null;
+        String targetLang = preferredAudioLang;
+
+        // 1. Try matching preferredAudioIndex via embedded VenomPlayer index (e.g. "ukr17")
+        if (preferredAudioIndex >= 0) {
+            for (TrackSelectionEntry entry : entries) {
+                int labelIdx = extractTrailingIndex(entry.formatLabel);
+                if (labelIdx == preferredAudioIndex) {
+                    if (TextUtils.isEmpty(entry.language) || langMatches(entry.language, targetLang) || "pl".equals(targetLang) || "es".equals(targetLang)) {
+                        target = entry;
+                        break;
+                    }
+                }
+            }
+            // 2. Direct positional index only if language metadata does not conflict with targetLang
+            if (target == null && preferredAudioIndex < entries.size()) {
+                TrackSelectionEntry cand = entries.get(preferredAudioIndex);
+                if (TextUtils.isEmpty(cand.language) || langMatches(cand.language, targetLang)) {
+                    target = cand;
+                }
+            }
+        }
+
+        // 3. Fallback: match by HLS/ExoPlayer format language ("uk", "en", "pl", "es", "ru")
+        if (target == null) {
+            for (TrackSelectionEntry entry : entries) {
+                if (langMatches(entry.language, targetLang)) {
+                    target = entry;
+                    break;
+                }
+            }
+        }
+
+        // 4. For PL/ES on mirrors without PL/ES audio, prefer English original over Russian
+        if (target == null && ("pl".equals(targetLang) || "es".equals(targetLang))) {
+            for (TrackSelectionEntry entry : entries) {
+                if (langMatches(entry.language, "en")) {
+                    target = entry;
+                    break;
+                }
+            }
+        }
+
+        if (target != null) {
             selectTrackEntry(C.TRACK_TYPE_AUDIO, target);
-            String label = preferredAudioIndex < audioLabels.size()
-                ? audioLabels.get(preferredAudioIndex)
-                : "Українська";
-            showOsd("🇺🇦 Озвучка: " + label);
+            showOsd(flagForLang(targetLang) + " Озвучка: " + target.label);
         }
     }
 
@@ -450,12 +536,16 @@ public class NativeVideoOverlay {
         final TrackGroup group;
         final int trackIndex;
         final String label;
+        final String language;
+        final String formatLabel;
         final boolean selected;
 
-        TrackSelectionEntry(TrackGroup group, int trackIndex, String label, boolean selected) {
+        TrackSelectionEntry(TrackGroup group, int trackIndex, String label, String language, String formatLabel, boolean selected) {
             this.group = group;
             this.trackIndex = trackIndex;
             this.label = label;
+            this.language = language;
+            this.formatLabel = formatLabel;
             this.selected = selected;
         }
     }
@@ -468,17 +558,21 @@ public class NativeVideoOverlay {
             for (int i = 0; i < g.length; i++) {
                 if (!g.isTrackSupported(i)) continue;
                 Format fmt = g.getTrackFormat(i);
+                String rawFmtLabel = !TextUtils.isEmpty(fmt.label) ? fmt.label : (fmt.id != null ? fmt.id : "");
+                int mappedIdx = trackType == C.TRACK_TYPE_AUDIO ? extractTrailingIndex(rawFmtLabel) : -1;
                 String label;
-                if (trackType == C.TRACK_TYPE_AUDIO && idx < audioLabels.size()) {
+                if (trackType == C.TRACK_TYPE_AUDIO && mappedIdx >= 0 && mappedIdx < audioLabels.size()) {
+                    label = audioLabels.get(mappedIdx);
+                } else if (trackType == C.TRACK_TYPE_AUDIO && idx < audioLabels.size()) {
                     label = audioLabels.get(idx);
                 } else if (!TextUtils.isEmpty(fmt.label)) {
                     label = fmt.label;
                 } else if (!TextUtils.isEmpty(fmt.language)) {
-                    label = fmt.language.toUpperCase();
+                    label = fmt.language.toUpperCase(Locale.US);
                 } else {
                     label = (trackType == C.TRACK_TYPE_AUDIO ? "Аудіо " : "Субтитри ") + (idx + 1);
                 }
-                list.add(new TrackSelectionEntry(g.getMediaTrackGroup(), i, label, g.isTrackSelected(i)));
+                list.add(new TrackSelectionEntry(g.getMediaTrackGroup(), i, label, fmt.language, rawFmtLabel, g.isTrackSelected(i)));
                 idx++;
             }
         }

@@ -9,7 +9,7 @@ import { tmdbService, createPosterFallback } from '../services/tmdb';
 import { formatRating } from '../services/rating';
 import { rezkaService } from '../services/rezka';
 import { getCinemetaSeasons } from '../services/cinemeta';
-import { torrentService } from '../services/torrent';
+import { torrentService, matchesTorrentFilter } from '../services/torrent';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useOverview } from '../i18n/useOverview';
 import { ServerHealth, isSeriesLike } from '../services/servers';
@@ -40,7 +40,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
   onSelectMedia,
   favorites = [],
 }) => {
-  const { t, tg, title } = useLanguage();
+  const { language, t, tg, title } = useLanguage();
   const overview = useOverview(media);
   const [activeTab, setActiveTab] = useState<'online' | 'torrents' | 'episodes'>('online');
   const [sources, setSources] = useState<MediaSource[]>([]);
@@ -74,24 +74,25 @@ export const MediaModal: React.FC<MediaModalProps> = ({
     let active = true;
     setBackdropSrc(media.backdropPath || media.posterPath || createPosterFallback(media.title, media.year, media.rating));
 
-    // Instantly populate synchronous sources so "Watch Now" & "Online Servers" work in 0ms
-    setSources(rezkaService.buildSourcesSync(media, 1, 1));
+    // Instantly populate synchronous sources sorted by active app language so "Watch Now" opens in 0ms
+    setSources(rezkaService.buildSourcesSync(media, 1, 1, language));
     setServerHealth({});
 
     // Pre-warm direct HLS (.m3u8) stream in background so clicking "Watch Now" starts in 0ms!
     if (media.imdbId) {
-      extractDirectStreamByImdb(media.imdbId, 1, 1, isSeriesLike(media)).catch(() => null);
+      extractDirectStreamByImdb(media.imdbId, 1, 1, isSeriesLike(media), language).catch(() => null);
     }
 
-    // Resolve IDs & UA dubbing in background without hammering all 15 external embed hosts
+    // Resolve IDs & UA dubbing in background without hammering all external embed hosts
     rezkaService.resolveSources(media, 1, 1, {
       withHealth: false,
+      language,
     }).then((resolved) => {
       if (active && resolved.length > 0) setSources(resolved);
     });
 
-    // Live search torrents
-    torrentService.searchTorrents(media).then((tList) => {
+    // Live search torrents prioritized by active app language
+    torrentService.searchTorrents(media, undefined, undefined, language).then((tList) => {
       if (active) setTorrents(tList);
     });
 
@@ -131,30 +132,39 @@ export const MediaModal: React.FC<MediaModalProps> = ({
     return () => {
       active = false;
     };
-  }, [media]);
+  }, [media, language]);
 
   // Update sources when selected episode changes
   useEffect(() => {
     if (!media || !selectedEpisode) return;
     let active = true;
-    setSources(rezkaService.buildSourcesSync(media, selectedEpisode.seasonNumber, selectedEpisode.episodeNumber));
+    setSources(
+      rezkaService.buildSourcesSync(
+        media,
+        selectedEpisode.seasonNumber,
+        selectedEpisode.episodeNumber,
+        language
+      )
+    );
     if (media.imdbId) {
       extractDirectStreamByImdb(
         media.imdbId,
         selectedEpisode.seasonNumber,
         selectedEpisode.episodeNumber,
-        true
+        true,
+        language
       ).catch(() => null);
     }
     rezkaService.resolveSources(media, selectedEpisode.seasonNumber, selectedEpisode.episodeNumber, {
       withHealth: false,
+      language,
     }).then((resolved) => {
       if (active && resolved.length > 0) setSources(resolved);
     });
     return () => {
       active = false;
     };
-  }, [media, selectedEpisode]);
+  }, [media, selectedEpisode, language]);
 
   // Handle remote control Escape / Back key inside Modal
   useEffect(() => {
@@ -612,16 +622,39 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                     if (sourceLangFilter === 'all') return true;
                     const idLow = src.id.toLowerCase();
                     if (sourceLangFilter === 'ua') {
-                      return idLow.includes('ua-') || idLow.includes('ashdi') || idLow.includes('rezka') || idLow.includes('videasy');
+                      return idLow.includes('ua-') || idLow.includes('ashdi') || idLow.includes('rezka') || idLow.includes('kinobox');
                     }
                     if (sourceLangFilter === 'en') {
-                      return idLow.includes('vidlink') || idLow.includes('vidsrc') || idLow.includes('vidfast');
+                      return (
+                        !idLow.includes('rezka') &&
+                        !idLow.includes('kinobox') &&
+                        !idLow.startsWith('ua-') &&
+                        !idLow.startsWith('pl-') &&
+                        !idLow.startsWith('es-') &&
+                        (idLow.includes('vidlink') ||
+                          idLow.includes('vidsrc') ||
+                          idLow.includes('vidzee') ||
+                          idLow.includes('vidrock') ||
+                          idLow.includes('2embed'))
+                      );
                     }
                     if (sourceLangFilter === 'pl') {
-                      return idLow.includes('pl-') || idLow.includes('videasy') || idLow.includes('multiembed');
+                      return idLow.includes('pl-');
                     }
                     if (sourceLangFilter === 'es') {
-                      return idLow.includes('es-') || idLow.includes('vidlink') || idLow.includes('videasy');
+                      return idLow.includes('es-');
+                    }
+                    if (sourceLangFilter === 'multi') {
+                      return (
+                        idLow.includes('rezka') ||
+                        idLow.includes('kinobox') ||
+                        idLow.includes('multiembed') ||
+                        idLow.includes('vidsrc-wtf') ||
+                        idLow.includes('vidnest') ||
+                        idLow.includes('veoveo') ||
+                        idLow.includes('alloha') ||
+                        idLow.includes('kodik')
+                      );
                     }
                     return true;
                   })
@@ -757,17 +790,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
               ) : (
                 <div className="space-y-3">
                   {torrents
-                    .filter((tItem) => {
-                      if (torrentFilter === 'all') return true;
-                      const combined = `${tItem.audio} ${tItem.title} ${tItem.quality}`.toLowerCase();
-                      if (torrentFilter === 'ua') return combined.includes('ua') || combined.includes('укр') || combined.includes('🇺🇦');
-                      if (torrentFilter === '4k') return combined.includes('4k') || combined.includes('2160');
-                      if (torrentFilter === 'en') return combined.includes('en') || combined.includes('eng');
-                      if (torrentFilter === 'pl') return combined.includes('pl') || combined.includes('pol') || combined.includes('lektor');
-                      if (torrentFilter === 'es') return combined.includes('es') || combined.includes('esp') || combined.includes('latino');
-                      if (torrentFilter === 'multi') return combined.includes('multi') || combined.includes('dual');
-                      return true;
-                    })
+                    .filter((tItem) => matchesTorrentFilter(tItem, torrentFilter))
                     .map((tItem) => (
                     <div
                       key={tItem.id}
@@ -926,7 +949,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                               modalScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
                             }}
                             onPlay={(clicked) => {
-                              rezkaService.resolveSources(clicked, 1, 1).then((resolvedSources) => {
+                              rezkaService.resolveSources(clicked, 1, 1, { language }).then((resolvedSources) => {
                                 if (resolvedSources[0]) {
                                   onPlayOnline(clicked, resolvedSources[0]);
                                 }

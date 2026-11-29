@@ -42,7 +42,7 @@ import {
 import { rememberWorkingServer } from '../services/rezka';
 import { storageService } from '../services/storage';
 import { authSyncService } from '../services/authSync';
-import { torrentService } from '../services/torrent';
+import { torrentService, matchesTorrentFilter } from '../services/torrent';
 import {
   extractDirectStreamFromEmbedUrl,
   getCachedExtractedStream,
@@ -58,6 +58,7 @@ declare global {
       simulateScreenTap?: (normX: number, normY: number) => void;
       openExternalUrl?: (url: string) => void;
       isNativePlayerSupported?: () => boolean;
+      setPreferredAudioLanguage?: (lang: string) => void;
       playNativeStream?: (
         url: string,
         title: string,
@@ -115,7 +116,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   episodeNumber: initialEpisode,
   magnet: initialMagnet,
 }) => {
-  const { t } = useLanguage();
+  const { language, t } = useLanguage();
   const videoRef = useRef<HTMLVideoElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -222,19 +223,23 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     osdTimerRef.current = setTimeout(() => setOsdMessage(null), 1750);
   }, []);
 
-  // Background ensure IDs + UA dubbing lookup for current season
+  // Background ensure IDs + UA dubbing lookup for current season (only auto-switch when app language is Ukrainian)
   const [serversVersion, setServersVersion] = useState<number>(0);
   useEffect(() => {
     let active = true;
     ensureIds(media)
       .then(() => {
         if (active) setServersVersion((v) => v + 1);
-        return resolveUaServer(media, activeSeason);
+        if (language === 'uk' || language === 'ru') {
+          return resolveUaServer(media, activeSeason);
+        }
+        return null;
       })
       .then((ua) => {
         if (!active) return;
         setServersVersion((v) => v + 1);
         if (
+          language === 'uk' &&
           ua &&
           !userExplicitlySelectedServerRef.current &&
           !failedServerIdsRef.current.has(ua.id) &&
@@ -247,12 +252,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => {
       active = false;
     };
-  }, [media, activeSeason, showOsd]);
+  }, [media, activeSeason, language, showOsd]);
 
-  // Live search torrents for this movie or episode
+  // Live search torrents for this movie or episode (prioritized by active app language)
   useEffect(() => {
     let active = true;
-    torrentService.searchTorrents(media, activeSeason, activeEpisode).then((torrents) => {
+    torrentService.searchTorrents(media, activeSeason, activeEpisode, language).then((torrents) => {
       if (active && torrents.length > 0) {
         setTorrentStreams(torrents);
       }
@@ -260,11 +265,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => {
       active = false;
     };
-  }, [media, activeSeason, activeEpisode]);
+  }, [media, activeSeason, activeEpisode, language]);
 
-  // Dynamically build all servers for current movie or season/episode
+  // Dynamically build all servers for current movie or season/episode sorted by active app language
   const availableServers = useMemo(() => {
-    const list = buildServers(media, activeSeason, activeEpisode);
+    const list = buildServers(media, activeSeason, activeEpisode, language);
     const map = new Map<string, StreamServer>();
     list.forEach((s) => map.set(s.id, s));
 
@@ -313,6 +318,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     media,
     activeSeason,
     activeEpisode,
+    language,
     serversVersion,
     initialServers,
     torrentStreams,
@@ -334,10 +340,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       );
       if (matched) return matched.id;
     }
-    const rezkaPrimary = availableServers.find((s) => s.id === 'rezka-embess' || s.id.startsWith('rezka-'));
-    if (rezkaPrimary) return rezkaPrimary.id;
-    const directAshdi = availableServers.find((s) => s.id === 'ua-ashdi');
-    if (directAshdi) return directAshdi.id;
+    const firstEmbed = availableServers.find((s) => s.mode === 'embed');
+    if (firstEmbed) return firstEmbed.id;
     return availableServers[0]?.id || 'rezka-embess';
   };
 
@@ -354,7 +358,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const initId = getInitialServerId();
     const initSrv = availableServers.find((s) => s.id === initId) || availableServers[0];
     if (initSrv?.mode === 'embed' && isRezkaDirectMirrorUrl(initSrv.url)) {
-      return getCachedExtractedStream(initSrv.url, initialSeason || 1, initialEpisode || 1);
+      return getCachedExtractedStream(initSrv.url, initialSeason || 1, initialEpisode || 1, language);
     }
     return null;
   });
@@ -365,7 +369,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return Boolean(
       initSrv?.mode === 'embed' &&
         isRezkaDirectMirrorUrl(initSrv.url) &&
-        !getCachedExtractedStream(initSrv.url, initialSeason || 1, initialEpisode || 1)
+        !getCachedExtractedStream(initSrv.url, initialSeason || 1, initialEpisode || 1, language)
     );
   });
 
@@ -613,7 +617,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       return;
     }
 
-    const cached = getCachedExtractedStream(activeServer.url, activeSeason, activeEpisode);
+    const cached = getCachedExtractedStream(activeServer.url, activeSeason, activeEpisode, language);
     if (cached) {
       setExtractedDirect(cached);
       setIsExtractingDirect(false);
@@ -624,7 +628,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setExtractedDirect(null);
     setIsExtractingDirect(true);
 
-    extractDirectStreamFromEmbedUrl(activeServer.url, activeSeason, activeEpisode, 2200)
+    extractDirectStreamFromEmbedUrl(activeServer.url, activeSeason, activeEpisode, 2200, language)
       .then((res) => {
         if (cancelled) return;
         setExtractedDirect(res);
@@ -652,7 +656,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [activeServer?.id, activeServer?.url, activeServer?.mode, activeSeason, activeEpisode]);
+  }, [activeServer?.id, activeServer?.url, activeServer?.mode, activeSeason, activeEpisode, language]);
 
   // Watchdog: never leave the loading overlay stuck forever if an embed doesn't fire onLoad/videoState
   useEffect(() => {
@@ -678,17 +682,20 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setIframeQualities([]);
     if (activeServer) {
       const idLow = activeServer.id.toLowerCase();
-      if (idLow.startsWith('rezka-') || idLow.startsWith('ua-') || idLow.includes('ashdi') || idLow.includes('kinobox')) {
+      const appIframeLang = language === 'uk' ? 'ua' : language;
+      if (idLow.startsWith('ua-') || idLow.includes('ashdi')) {
         sendIframeCommand('preferLanguage', { lang: 'ua' });
       } else if (idLow.startsWith('pl-')) {
         sendIframeCommand('preferLanguage', { lang: 'pl' });
       } else if (idLow.startsWith('es-')) {
         sendIframeCommand('preferLanguage', { lang: 'es' });
+      } else if (idLow.startsWith('rezka-') || idLow.includes('kinobox')) {
+        sendIframeCommand('preferLanguage', { lang: appIframeLang });
       } else if (activeServer.langs?.includes('EN') && !activeServer.langs?.includes('UA')) {
         sendIframeCommand('preferLanguage', { lang: 'en' });
       }
     }
-  }, [effectiveEmbedUrl, activeServer?.id, sendIframeCommand]);
+  }, [effectiveEmbedUrl, activeServer?.id, language, sendIframeCommand]);
 
   // In-App Webtor P2P Torrent Streaming Engine
   useEffect(() => {
@@ -715,7 +722,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         title: title,
         poster: media.backdropPath || media.posterPath,
         imdbId: media.imdbId,
-        lang: 'uk',
+        lang: language,
         header: true,
         on: (e: any) => {
           if (e.name === 'inited' || e.name === 'play_clicked' || e.name === 'player status') {
@@ -854,6 +861,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         }
       };
 
+      window.AndroidCinemaBridge?.setPreferredAudioLanguage?.(language);
       window.AndroidCinemaBridge!.playNativeStream!(
         streamToPlay,
         title,
@@ -915,15 +923,76 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       hls.loadSource(streamToPlay);
       hls.attachMedia(video);
 
+      const resolveHlsAudioTrackIndex = (): number => {
+        const hlsTracks = hls.audioTracks || [];
+        if (hlsTracks.length === 0) return -1;
+
+        const targetCode = language.toLowerCase(); // 'uk' | 'en' | 'pl' | 'es' | 'ru'
+        const matchesHlsLang = (track: any, code: string): boolean => {
+          const l = String(track?.lang || '').toLowerCase();
+          const n = String(track?.name || '').toLowerCase();
+          if (code === 'uk') return l === 'uk' || l === 'ukr' || /^ukr/.test(n) || n.includes('укр');
+          if (code === 'en') return l === 'en' || l === 'eng' || /^eng/.test(n) || n.includes('eng');
+          if (code === 'pl') return l === 'pl' || l === 'pol' || /^pol/.test(n) || n.includes('pol');
+          if (code === 'es') return l === 'es' || l === 'spa' || /^esp|^spa/.test(n);
+          if (code === 'ru') return l === 'ru' || l === 'rus' || /^rus/.test(n) || n.includes('рус');
+          return false;
+        };
+
+        const prefIdx = isDirectHlsActive && extractedDirect ? extractedDirect.preferredAudioIndex : -1;
+
+        // 1. Try matching by embedded VenomPlayer track index in NAME (e.g. "ukr17" -> 17)
+        if (prefIdx >= 0) {
+          const byNum = hlsTracks.findIndex((t: any) => {
+            const m = String(t?.name || '').match(/(\d+)$/);
+            return m && Number(m[1]) === prefIdx;
+          });
+          if (byNum >= 0 && (!hlsTracks[byNum]?.lang || matchesHlsLang(hlsTracks[byNum], targetCode) || targetCode === 'pl' || targetCode === 'es')) {
+            return byNum;
+          }
+          // 2. Direct positional index only if HLS track language does NOT conflict with targetCode
+          if (prefIdx < hlsTracks.length) {
+            const cand = hlsTracks[prefIdx];
+            const candLang = String(cand?.lang || '').toLowerCase();
+            if (!candLang || matchesHlsLang(cand, targetCode)) {
+              return prefIdx;
+            }
+          }
+        }
+
+        // 3. Fallback: match directly by #EXT-X-MEDIA LANGUAGE="uk" / "en" / "pl" / "es" / "ru"
+        const byLang = hlsTracks.findIndex((t: any) => matchesHlsLang(t, targetCode));
+        if (byLang >= 0) return byLang;
+
+        // 4. For PL/ES on RU/UA mirrors, prefer English original over Russian if PL/ES is unavailable
+        if (targetCode === 'pl' || targetCode === 'es') {
+          const enFallback = hlsTracks.findIndex((t: any) => matchesHlsLang(t, 'en'));
+          if (enFallback >= 0) return enFallback;
+        }
+
+        return -1;
+      };
+
       const applyPrefAudio = () => {
-        if (
-          isDirectHlsActive &&
-          extractedDirect &&
-          extractedDirect.preferredAudioIndex >= 0 &&
-          hls.audioTracks &&
-          extractedDirect.preferredAudioIndex < hls.audioTracks.length
-        ) {
-          hls.audioTrack = extractedDirect.preferredAudioIndex;
+        const chosenIdx = resolveHlsAudioTrackIndex();
+        if (chosenIdx >= 0 && hls.audioTracks && chosenIdx < hls.audioTracks.length) {
+          hls.audioTrack = chosenIdx;
+          if (isDirectHlsActive && extractedDirect?.audioTracks?.length) {
+            setIframeVoices(
+              extractedDirect.audioTracks.map((a) => {
+                const hlsIdx = hls.audioTracks.findIndex((t: any) => {
+                  const m = String(t?.name || '').match(/(\d+)$/);
+                  return m && Number(m[1]) === a.index;
+                });
+                const actualIdx = hlsIdx >= 0 ? hlsIdx : a.index;
+                return {
+                  index: actualIdx,
+                  label: a.name,
+                  active: actualIdx === chosenIdx,
+                };
+              })
+            );
+          }
         }
       };
 
@@ -970,6 +1039,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     customStreamUrl,
     activeSeason,
     activeEpisode,
+    language,
   ]);
 
   // Broadcast initial open action to connected devices in the ecosystem
@@ -2317,9 +2387,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                             availableServers.find(
                               (s) =>
                                 isAlive(s) &&
-                                (s.id.includes('vidlink') ||
-                                  s.id.includes('vidsrc') ||
-                                  s.id.includes('embed-su') ||
+                                !s.id.startsWith('pl-') &&
+                                !s.id.startsWith('es-') &&
+                                !s.id.startsWith('ua-') &&
+                                !s.id.startsWith('rezka-') &&
+                                (s.id === 'vidlink' ||
+                                  s.id.startsWith('vidsrc') ||
+                                  s.id === 'vidzee' ||
+                                  s.id === 'vidrock' ||
+                                  s.id === '2embed-vip' ||
                                   s.langs?.includes('EN'))
                             ) || availableServers.find((s) => s.langs?.includes('EN'));
                           if (enCand) {
@@ -2365,14 +2441,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                               (s) =>
                                 isAlive(s) &&
                                 (s.id.startsWith('rezka-') ||
-                                  s.id === 'videasy' ||
-                                  s.id === 'multiembed-vip' ||
+                                  s.id.includes('vidsrc-wtf') ||
+                                  s.id.includes('multiembed') ||
                                   s.langs?.includes('MULTI'))
                             ) || availableServers.find((s) => s.langs?.includes('MULTI'));
                           if (multiCand) {
                             userExplicitlySelectedServerRef.current = true;
                             setSelectedServerId(multiCand.id);
-                            sendIframeCommand('preferLanguage', { lang: 'ru' });
+                            sendIframeCommand('preferLanguage', {
+                              lang: language === 'uk' ? 'ua' : language,
+                            });
                             showOsd(`🎭 ${multiCand.name}`);
                           }
                           return;
@@ -2417,14 +2495,22 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                           idLow.startsWith('ua-') ||
                           idLow.includes('ashdi') ||
                           idLow.includes('rezka') ||
+                          idLow.includes('kinobox') ||
                           srv.langs?.includes('UA')
                         );
                       if (audioLangFilter === 'en')
                         return (
-                          idLow.includes('vidlink') ||
-                          idLow.includes('vidsrc') ||
-                          idLow.includes('vidfast') ||
-                          srv.langs?.includes('EN')
+                          !idLow.startsWith('pl-') &&
+                          !idLow.startsWith('es-') &&
+                          !idLow.startsWith('ua-') &&
+                          !idLow.includes('rezka') &&
+                          !idLow.includes('kinobox') &&
+                          (idLow === 'vidlink' ||
+                            idLow.startsWith('vidsrc') ||
+                            idLow === 'vidzee' ||
+                            idLow === 'vidrock' ||
+                            idLow === '2embed-vip' ||
+                            srv.langs?.includes('EN'))
                         );
                       if (audioLangFilter === 'pl')
                         return idLow.startsWith('pl-') || srv.langs?.includes('PL');
@@ -2475,8 +2561,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                             autoFailoverTriedRef.current.clear();
                             setSelectedServerId(srv.id);
                             if (isTorrent && srv.magnet) setCurrentMagnet(srv.magnet);
-                            if (srv.id.startsWith('ua-') || srv.langs?.includes('UA')) {
+                            if (srv.id.startsWith('pl-')) {
+                              sendIframeCommand('preferLanguage', { lang: 'pl' });
+                            } else if (srv.id.startsWith('es-')) {
+                              sendIframeCommand('preferLanguage', { lang: 'es' });
+                            } else if (srv.id.startsWith('ua-') || srv.id.includes('ashdi')) {
                               sendIframeCommand('preferLanguage', { lang: 'ua' });
+                            } else if (srv.id.startsWith('rezka-') || srv.id.includes('kinobox')) {
+                              sendIframeCommand('preferLanguage', {
+                                lang: language === 'uk' ? 'ua' : language,
+                              });
+                            } else if (srv.langs?.includes('EN')) {
+                              sendIframeCommand('preferLanguage', { lang: 'en' });
                             }
                             showOsd(`🔊 ${srv.name}`);
                             setTimeout(() => setActiveMenu('none'), 160);
@@ -2871,19 +2967,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   </div>
                 ) : (
                   torrentStreams
-                    .filter((tItem) => {
-                      if (torrentLangFilter === 'all') return true;
-                      const c = `${tItem.audio} ${tItem.title} ${tItem.quality}`.toLowerCase();
-                      if (torrentLangFilter === 'ua')
-                        return c.includes('ua') || c.includes('укр') || c.includes('🇺🇦');
-                      if (torrentLangFilter === '4k') return c.includes('4k') || c.includes('2160');
-                      if (torrentLangFilter === 'en') return c.includes('en') || c.includes('eng');
-                      if (torrentLangFilter === 'pl')
-                        return c.includes('pl') || c.includes('pol') || c.includes('lektor');
-                      if (torrentLangFilter === 'es')
-                        return c.includes('es') || c.includes('esp') || c.includes('latino');
-                      return true;
-                    })
+                    .filter((tItem) => matchesTorrentFilter(tItem, torrentLangFilter))
                     .map((tItem, idx) => (
                       <button
                         key={tItem.id}

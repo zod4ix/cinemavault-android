@@ -442,7 +442,7 @@ public class MainActivity extends BridgeActivity {
             "try{window.open=function(){return null;};}catch(e){}" +
             "var isSubframe=(window!==window.top);" +
             "var audioCtx=null,gainNode=null,hookedVideo=null;" +
-            "var preferUa=true,uaAutoAttempts=0,uaAutoSelected=false;" +
+            "var preferredLang='ua',langAutoAttempts=0,langAutoSelected=false;" +
             "var VOICE_SELECTORS='.b-translators__item, [data-translator_id], .pljs-menu li, [class*=\"translator\"], [class*=\"voice\"], select.pljs-audio option, select[name*=\"voice\"] option, select[name*=\"audio\"] option, [data-voice], .voice-btn, .audio-track-item, [data-audio]';" +
             "function getActiveVideo(){" +
             "  var vids=document.querySelectorAll('video');" +
@@ -471,16 +471,24 @@ public class MainActivity extends BridgeActivity {
             "  }catch(e){}" +
             "  return out;" +
             "}" +
-            "function tryAutoSelectUaVoice(){" +
-            "  if(!preferUa||uaAutoSelected||uaAutoAttempts>12)return;" +
-            "  uaAutoAttempts++;" +
+            "function getLangRegex(lang){" +
+            "  if(lang==='en')return /(eng|english|original|оригінал|оригинал|\\ben\\b)/i;" +
+            "  if(lang==='pl')return /(pol|polski|polish|lektor|napisy\\s*pl|dubbing\\s*pl|\\bpl\\b)/i;" +
+            "  if(lang==='es')return /(esp|español|espanol|spanish|latino|castellano|\\bes\\b)/i;" +
+            "  if(lang==='ru')return /(рус|rus|\\bru\\b|дублирован|дубляж|lostfilm|hdrezka|red head|jaskier)/i;" +
+            "  return /(укр|ukr|\\bua\\b|укра|1\\+1|2\\+2|новий|ictv|стб|ashdi|дніпро|dnipro|толока|hurtom|бабай|так треба|постмодерн|le\\s?doyen|цікава|дубл.*укр)/i;" +
+            "}" +
+            "function tryAutoSelectPreferredVoice(){" +
+            "  if(!preferredLang||langAutoSelected||langAutoAttempts>12)return;" +
+            "  langAutoAttempts++;" +
             "  try{" +
+            "    var rx=getLangRegex(preferredLang);" +
             "    var vList=scanVoices();" +
             "    if(vList&&vList.length>0){" +
-            "      var activeIsUa=vList.some(function(v){return v.active&&/(укр|ukr|ua\\b|укра|дубляж)/i.test(v.label);});" +
-            "      if(activeIsUa){uaAutoSelected=true;return;}" +
+            "      var activeMatches=vList.some(function(v){return v.active&&rx.test(v.label);});" +
+            "      if(activeMatches){langAutoSelected=true;return;}" +
             "      for(var j=0;j<vList.length;j++){" +
-            "        if(/(укр|ukr|ua\\b|укра|дубляж)/i.test(vList[j].label)){" +
+            "        if(rx.test(vList[j].label)){" +
             "          var allNodes=document.querySelectorAll(VOICE_SELECTORS);" +
             "          var targetNode=null;" +
             "          for(var k=0;k<allNodes.length;k++){" +
@@ -488,22 +496,24 @@ public class MainActivity extends BridgeActivity {
             "          }" +
             "          if(!targetNode&&allNodes[vList[j].index])targetNode=allNodes[vList[j].index];" +
             "          if(targetNode){" +
-            "            uaAutoSelected=true;" +
+            "            langAutoSelected=true;" +
             "            fireFullTapOnElement(targetNode);" +
-            "            try{window.top.postMessage({__cinemaPlayerBridge:true,type:'uaVoiceAutoActivated',label:vList[j].label},'*');}catch(e){}" +
+            "            if(preferredLang==='ua'){try{window.top.postMessage({__cinemaPlayerBridge:true,type:'uaVoiceAutoActivated',label:vList[j].label},'*');}catch(e){}}" +
             "            return;" +
             "          }" +
             "        }" +
             "      }" +
             "    }" +
-            "    var allMenuItems=document.querySelectorAll('li, div, button, span, a');" +
-            "    for(var mi=0;mi<allMenuItems.length;mi++){" +
-            "      var mTxt=(allMenuItems[mi].textContent||'').trim();" +
-            "      if(mTxt.length>2&&mTxt.length<40&&/^(украинск|українськ|ukrainian|дубляж\\s*\\(?укр\\)?)/i.test(mTxt)){" +
-            "        uaAutoSelected=true;" +
-            "        fireFullTapOnElement(allMenuItems[mi]);" +
-            "        try{window.top.postMessage({__cinemaPlayerBridge:true,type:'uaVoiceAutoActivated',label:mTxt},'*');}catch(e){}" +
-            "        return;" +
+            "    if(preferredLang==='ua'){" +
+            "      var allMenuItems=document.querySelectorAll('li, div, button, span, a');" +
+            "      for(var mi=0;mi<allMenuItems.length;mi++){" +
+            "        var mTxt=(allMenuItems[mi].textContent||'').trim();" +
+            "        if(mTxt.length>2&&mTxt.length<40&&/^(украинск|українськ|ukrainian|дубляж\\s*\\(?укр\\)?)/i.test(mTxt)){" +
+            "          langAutoSelected=true;" +
+            "          fireFullTapOnElement(allMenuItems[mi]);" +
+            "          try{window.top.postMessage({__cinemaPlayerBridge:true,type:'uaVoiceAutoActivated',label:mTxt},'*');}catch(e){}" +
+            "          return;" +
+            "        }" +
             "      }" +
             "    }" +
             "  }catch(e){}" +
@@ -551,7 +561,7 @@ public class MainActivity extends BridgeActivity {
             "      v.addEventListener('play',reportState);" +
             "      v.addEventListener('pause',reportState);" +
             "    }" +
-            "    tryAutoSelectUaVoice();" +
+            "    tryAutoSelectPreferredVoice();" +
             "    if(v)reportState();" +
             "  },650);" +
             "}" +
@@ -685,7 +695,7 @@ public class MainActivity extends BridgeActivity {
             "    }" +
             "  }" +
             "  else if(cmd==='preferLanguage'){" +
-            "    if(d.lang==='ua'){preferUa=true;uaAutoAttempts=0;tryAutoSelectUaVoice();}" +
+            "    if(d.lang){var nl=String(d.lang).toLowerCase();preferredLang=(nl==='uk')?'ua':nl;langAutoAttempts=0;langAutoSelected=false;tryAutoSelectPreferredVoice();}" +
             "  }" +
             "  else if(cmd==='selectInternalQuality'){" +
             "    var qTarget=String(d.quality||'').toLowerCase();" +
@@ -1630,6 +1640,13 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public void setPreferredAudioLanguage(String lang) {
+            if (nativeVideoOverlay != null) {
+                nativeVideoOverlay.setPreferredAudioLang(lang);
+            }
+        }
+
+        @JavascriptInterface
         public void playNativeStream(
             String url,
             String title,
@@ -1690,7 +1707,7 @@ public class MainActivity extends BridgeActivity {
                 } catch (Exception noBrowserException) {
                     // Projector has no browser installed: fall back to direct in-app APK download!
                     downloadAndInstallApkInternal(
-                        "https://github.com/zod4ix/cinemavault-android/raw/main/CinemaVault-PRO-v3.7.6.apk"
+                        "https://github.com/zod4ix/cinemavault-android/raw/main/CinemaVault-PRO-v3.7.7.apk"
                     );
                 }
             });

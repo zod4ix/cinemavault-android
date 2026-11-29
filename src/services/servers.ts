@@ -1,5 +1,6 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { MediaItem, StreamServer } from '../types/movie';
+import type { SupportedLanguage } from '../i18n/translations';
 import { findImdbIdByTitle, getCinemetaMetaAny } from './cinemeta';
 
 export type ServerHealth = 'ok' | 'dead' | 'unknown' | 'checking';
@@ -236,7 +237,7 @@ export async function resolveUaServer(
                 badge: '🇺🇦 HDRezka VIP',
                 url: rawUrl,
                 mode: 'embed',
-                langs: ['UA', 'MULTI', 'EN', 'RU', 'SUB'],
+                langs: ['UA', 'UK', 'MULTI', 'RU', 'SUB'],
               });
             } else if (srcLower.includes('veoveo')) {
               extraLiveServers.push({
@@ -245,7 +246,7 @@ export async function resolveUaServer(
                 badge: 'Veoveo HD',
                 url: rawUrl,
                 mode: 'embed',
-                langs: ['UA', 'MULTI', 'EN', 'RU'],
+                langs: ['UA', 'UK', 'MULTI', 'RU'],
               });
             } else if (srcLower.includes('alloha')) {
               extraLiveServers.push({
@@ -254,7 +255,7 @@ export async function resolveUaServer(
                 badge: 'Alloha HD',
                 url: rawUrl,
                 mode: 'embed',
-                langs: ['UA', 'MULTI', 'EN', 'RU'],
+                langs: ['UA', 'UK', 'MULTI', 'RU'],
               });
             } else if (srcLower.includes('kodik')) {
               extraLiveServers.push({
@@ -402,6 +403,7 @@ interface Ctx {
   series: boolean;
   s: number;
   e: number;
+  appLang: SupportedLanguage;
 }
 
 interface ProviderDef {
@@ -421,7 +423,7 @@ function buildRezkaMirrorUrl(host: string, mirrorName: string, c: Ctx): string |
       : `https://${host}/embed/imdb/${c.imdb}`;
   }
   if (c.tmdb || c.title) {
-    const q: string[] = [`mirror=${mirrorName}`];
+    const q: string[] = [`mirror=${mirrorName}`, `appLang=${c.appLang}`];
     if (c.tmdb) q.push(`tmdb=${encodeURIComponent(String(c.tmdb))}`);
     if (c.title) q.push(`title=${encodeURIComponent(c.title)}`);
     if (c.year) q.push(`year=${encodeURIComponent(String(c.year))}`);
@@ -435,41 +437,37 @@ function buildRezkaMirrorUrl(host: string, mirrorName: string, c: Ctx): string |
 }
 
 /**
- * Strict Hierarchy Provider Catalogue (v3.7.2):
- * 1) HDRezka Primary Mirrors (#1 embess.ws, #2 namy.ws, #3 kinogram.best, #4 delivembd.ws) — Ukrainian priority + all voiceover studios
- * 2) Ukrainian (🇺🇦 UA) & Multi-Audio Balancers
- * 3) English (🇬🇧 EN) 4K HDR & 1080p Verified Fast CDNs (VidLink 4K, VidSrc SU, VidSrc TO, VidZee, 2Embed VIP)
- * 4) Polski (🇵🇱 PL) Verified Channels
- * 5) Español (🇪🇸 ES) Verified Channels
+ * Multi-Language Provider Catalogue (v3.7.7):
+ * Automatically prioritized according to the active app language (uk / en / pl / es / ru).
  */
 const PROVIDERS: ProviderDef[] = [
-  // ──────── 1. HDREZKA PRIMARY SERVERS (#1 IN HIERARCHY • UKRAINIAN PRIORITY) ────────
+  // ──────── 1. HDREZKA PRIMARY SERVERS (UKRAINIAN / MULTI-STUDIO PRIORITY) ────────
   {
     id: 'rezka-embess',
     name: '🎬 HDRezka #1 • Українська та всі студії (1080p FHD)',
     badge: '🇺🇦 HDRezka #1',
-    langs: ['UA', 'UK', 'MULTI', 'EN', 'RU', 'SUB'],
+    langs: ['UA', 'UK', 'RU', 'MULTI', 'SUB'],
     build: (c) => buildRezkaMirrorUrl('api.embess.ws', 'embess', c),
   },
   {
     id: 'rezka-namy',
     name: '🎬 HDRezka #2 • Пряме дзеркало (Укр / Дубляж / Студії)',
     badge: '🇺🇦 HDRezka #2',
-    langs: ['UA', 'UK', 'MULTI', 'EN', 'RU', 'SUB'],
+    langs: ['UA', 'UK', 'RU', 'MULTI', 'SUB'],
     build: (c) => buildRezkaMirrorUrl('api.namy.ws', 'namy', c),
   },
   {
     id: 'rezka-kinogram',
     name: '🎬 HDRezka #3 • Kinogram VIP (Укр / Багатозвучка 1080p)',
     badge: '🇺🇦 HDRezka #3',
-    langs: ['UA', 'UK', 'MULTI', 'EN', 'RU'],
+    langs: ['UA', 'UK', 'RU', 'MULTI'],
     build: (c) => buildRezkaMirrorUrl('api.kinogram.best', 'kinogram', c),
   },
   {
     id: 'rezka-delivembd',
     name: '🎬 HDRezka #4 • DelivEmbed CDN (Укр / Multi 1080p)',
     badge: 'HDRezka #4',
-    langs: ['UA', 'UK', 'MULTI', 'EN', 'RU'],
+    langs: ['UA', 'UK', 'RU', 'MULTI'],
     build: (c) => buildRezkaMirrorUrl('api.delivembd.ws', 'delivembd', c),
   },
 
@@ -478,10 +476,10 @@ const PROVIDERS: ProviderDef[] = [
     id: 'ua-ashdi',
     name: '🇺🇦 UAKino • Український дубляж (Ashdi VIP 1080p)',
     badge: '🇺🇦 UAKino',
-    langs: ['UA', 'UK', 'MULTI'],
+    langs: ['UA', 'UK'],
     build: (c) => {
       if (!c.imdb && !c.tmdb && !c.title) return null;
-      const q: string[] = ['mirror=uakino'];
+      const q: string[] = ['mirror=uakino', `appLang=${c.appLang}`];
       if (c.imdb) q.push(`imdb=${encodeURIComponent(c.imdb)}`);
       if (c.tmdb) q.push(`tmdb=${encodeURIComponent(String(c.tmdb))}`);
       if (c.title) q.push(`title=${encodeURIComponent(c.title)}`);
@@ -497,10 +495,10 @@ const PROVIDERS: ProviderDef[] = [
     id: 'kinobox-multi',
     name: '🇺🇦 UA / Multi • Універсальний Балансер (HDRezka • UAKino • VidLink)',
     badge: '🇺🇦 7-in-1 UA',
-    langs: ['UA', 'UK', 'MULTI', 'EN', 'RU'],
+    langs: ['UA', 'UK', 'RU', 'MULTI'],
     build: (c) => {
       if (!c.imdb && !c.tmdb && !c.title) return null;
-      const q: string[] = [];
+      const q: string[] = [`appLang=${c.appLang}`];
       if (c.imdb) q.push(`imdb=${encodeURIComponent(c.imdb)}`);
       if (c.tmdb) q.push(`tmdb=${encodeURIComponent(String(c.tmdb))}`);
       if (c.title) q.push(`title=${encodeURIComponent(c.title)}`);
@@ -513,12 +511,12 @@ const PROVIDERS: ProviderDef[] = [
     },
   },
 
-  // ──────── 3. VERIFIED 4K & 1080P GLOBAL / ENGLISH CHANNELS (🇬🇧 EN / MULTI) ────────
+  // ──────── 3. VERIFIED 4K & 1080P ENGLISH CHANNELS (🇬🇧 EN) ────────
   {
     id: 'vidlink',
-    name: '🇬🇧 EN / Multi • VidLink 4K HDR (Ultra Fast)',
+    name: '🇬🇧 EN • VidLink 4K HDR (Ultra Fast)',
     badge: '4K HDR',
-    langs: ['EN', 'UA', 'SUB', 'MULTI'],
+    langs: ['EN', 'SUB', 'MULTI'],
     build: (c) => {
       const id = anyId(c);
       if (!id) return null;
@@ -566,8 +564,20 @@ const PROVIDERS: ProviderDef[] = [
         : null,
   },
   {
+    id: 'vidrock',
+    name: '🇬🇧 EN • VidRock Multi-Server HD',
+    badge: '🇬🇧 HD',
+    langs: ['EN', 'MULTI', 'SUB'],
+    build: (c) =>
+      c.tmdb
+        ? c.series
+          ? `https://vidrock.net/tv/${c.tmdb}/${c.s}/${c.e}`
+          : `https://vidrock.net/movie/${c.tmdb}`
+        : null,
+  },
+  {
     id: '2embed-vip',
-    name: '🌐 Multi / EN • 2Embed Global Stream',
+    name: '🇬🇧 EN / Multi • 2Embed Global Stream',
     badge: 'Global HD',
     langs: ['EN', 'MULTI', 'SUB'],
     build: (c) => {
@@ -579,12 +589,50 @@ const PROVIDERS: ProviderDef[] = [
     },
   },
 
-  // ──────── 4. POLISH CHANNELS (🇵🇱 PL) ────────
+  // ──────── 4. POLISH CHANNELS (🇵🇱 PL — Multi-Audio / Lektor / Napisy) ────────
+  {
+    id: 'pl-vidsrc-wtf',
+    name: '🇵🇱 PL / Multi • VidSrc WTF Multi-Audio (Lektor / Napisy)',
+    badge: '🇵🇱 PL Multi',
+    langs: ['PL', 'MULTI', 'SUB'],
+    build: (c) =>
+      c.tmdb
+        ? c.series
+          ? `https://vidsrc.wtf/api/2/tv/?id=${c.tmdb}&s=${c.s}&e=${c.e}`
+          : `https://vidsrc.wtf/api/2/movie/?id=${c.tmdb}`
+        : null,
+  },
+  {
+    id: 'pl-vidnest',
+    name: '🇵🇱 PL / Multi • VidNest Alfa HD (Multi-Audio)',
+    badge: '🇵🇱 PL HD',
+    langs: ['PL', 'MULTI', 'SUB'],
+    build: (c) =>
+      c.tmdb
+        ? c.series
+          ? `https://vidnest.fun/tv/${c.tmdb}/${c.s}/${c.e}?server=alfa`
+          : `https://vidnest.fun/movie/${c.tmdb}?server=alfa`
+        : null,
+  },
+  {
+    id: 'pl-multiembed',
+    name: '🇵🇱 PL / Multi • MultiEmbed Global (Multi-Server)',
+    badge: '🇵🇱 Multi',
+    langs: ['PL', 'MULTI'],
+    build: (c) => {
+      const id = c.imdb || (c.tmdb ? String(c.tmdb) : '');
+      if (!id) return null;
+      const tmdbParam = c.imdb ? '' : '&tmdb=1';
+      return c.series
+        ? `https://multiembed.mov/?video_id=${id}${tmdbParam}&s=${c.s}&e=${c.e}`
+        : `https://multiembed.mov/?video_id=${id}${tmdbParam}`;
+    },
+  },
   {
     id: 'pl-vidlink',
     name: '🇵🇱 PL • VidLink Polska 4K (Lektor / Napisy)',
     badge: '🇵🇱 PL 4K',
-    langs: ['PL', 'EN'],
+    langs: ['PL', 'SUB'],
     build: (c) => {
       const id = anyId(c);
       if (!id) return null;
@@ -598,7 +646,7 @@ const PROVIDERS: ProviderDef[] = [
     id: 'pl-vidsrc-su',
     name: '🇵🇱 PL • VidSrc Polska HD',
     badge: '🇵🇱 PL HD',
-    langs: ['PL', 'MULTI'],
+    langs: ['PL', 'SUB'],
     build: (c) =>
       c.tmdb
         ? c.series
@@ -610,7 +658,7 @@ const PROVIDERS: ProviderDef[] = [
     id: 'pl-vidsrc-to',
     name: '🇵🇱 PL • VidSrc TO Polska (Napisy PL)',
     badge: '🇵🇱 Napisy',
-    langs: ['PL', 'EN'],
+    langs: ['PL', 'SUB'],
     build: (c) => {
       const id = c.imdb || (c.tmdb ? String(c.tmdb) : '');
       if (!id) return null;
@@ -620,12 +668,62 @@ const PROVIDERS: ProviderDef[] = [
     },
   },
 
-  // ──────── 5. SPANISH CHANNELS (🇪🇸 ES) ────────
+  // ──────── 5. SPANISH CHANNELS (🇪🇸 ES — Latino / Castellano / Multi-Audio) ────────
+  {
+    id: 'es-vidsrc-wtf',
+    name: '🇪🇸 ES / Multi • VidSrc WTF Multi-Audio (Latino / Castellano)',
+    badge: '🇪🇸 ES Multi',
+    langs: ['ES', 'MULTI', 'SUB'],
+    build: (c) =>
+      c.tmdb
+        ? c.series
+          ? `https://vidsrc.wtf/api/3/tv/?id=${c.tmdb}&s=${c.s}&e=${c.e}`
+          : `https://vidsrc.wtf/api/3/movie/?id=${c.tmdb}`
+        : null,
+  },
+  {
+    id: 'es-vidfast',
+    name: '🇪🇸 ES / Multi • VidFast PRO HD (Audio Latino / ES)',
+    badge: '🇪🇸 ES PRO',
+    langs: ['ES', 'MULTI', 'SUB'],
+    build: (c) =>
+      c.tmdb
+        ? c.series
+          ? `https://vidfast.pro/tv/${c.tmdb}/${c.s}/${c.e}?autoPlay=true&theme=e50914&lang=es`
+          : `https://vidfast.pro/movie/${c.tmdb}?autoPlay=true&theme=e50914&lang=es`
+        : null,
+  },
+  {
+    id: 'es-vidnest',
+    name: '🇪🇸 ES / Multi • VidNest Gama HD (Latino / Castellano)',
+    badge: '🇪🇸 ES HD',
+    langs: ['ES', 'MULTI', 'SUB'],
+    build: (c) =>
+      c.tmdb
+        ? c.series
+          ? `https://vidnest.fun/tv/${c.tmdb}/${c.s}/${c.e}?server=gama`
+          : `https://vidnest.fun/movie/${c.tmdb}?server=gama`
+        : null,
+  },
+  {
+    id: 'es-multiembed',
+    name: '🇪🇸 ES / Multi • MultiEmbed Global (Multi-Server)',
+    badge: '🇪🇸 Multi',
+    langs: ['ES', 'MULTI'],
+    build: (c) => {
+      const id = c.imdb || (c.tmdb ? String(c.tmdb) : '');
+      if (!id) return null;
+      const tmdbParam = c.imdb ? '' : '&tmdb=1';
+      return c.series
+        ? `https://multiembed.mov/?video_id=${id}${tmdbParam}&s=${c.s}&e=${c.e}`
+        : `https://multiembed.mov/?video_id=${id}${tmdbParam}`;
+    },
+  },
   {
     id: 'es-vidlink',
     name: '🇪🇸 ES • VidLink Español 4K (Latino / Castellano)',
     badge: '🇪🇸 ES 4K',
-    langs: ['ES', 'EN'],
+    langs: ['ES', 'SUB'],
     build: (c) => {
       const id = anyId(c);
       if (!id) return null;
@@ -639,7 +737,7 @@ const PROVIDERS: ProviderDef[] = [
     id: 'es-vidsrc-su',
     name: '🇪🇸 ES • VidSrc Español HD',
     badge: '🇪🇸 ES HD',
-    langs: ['ES', 'MULTI'],
+    langs: ['ES', 'SUB'],
     build: (c) =>
       c.tmdb
         ? c.series
@@ -649,9 +747,9 @@ const PROVIDERS: ProviderDef[] = [
   },
   {
     id: 'es-vidsrc-to',
-    name: '🇪🇸 ES • VidSrc TO Español',
+    name: '🇪🇸 ES • VidSrc TO Español (Sub ES)',
     badge: '🇪🇸 Sub ES',
-    langs: ['ES', 'EN'],
+    langs: ['ES', 'SUB'],
     build: (c) => {
       const id = c.imdb || (c.tmdb ? String(c.tmdb) : '');
       if (!id) return null;
@@ -662,10 +760,73 @@ const PROVIDERS: ProviderDef[] = [
   },
 ];
 
+export function hierarchyTierForLanguage(
+  s: StreamServer,
+  appLanguage: SupportedLanguage = 'uk'
+): number {
+  const id = s.id.toLowerCase();
+  const isRezka = id.startsWith('rezka-');
+  const isUa = id === 'ua-ashdi' || id.startsWith('ua-') || id.includes('ashdi');
+  const isEn =
+    id === 'vidlink' ||
+    id === 'vidsrc-su' ||
+    id === 'vidsrc-to' ||
+    id === 'vidzee' ||
+    id === 'vidrock' ||
+    id === '2embed-vip';
+  const isPl = id.startsWith('pl-') || s.langs?.includes('PL');
+  const isEs = id.startsWith('es-') || s.langs?.includes('ES');
+
+  if (appLanguage === 'en') {
+    if (id === 'vidlink') return 0;
+    if (isEn) return 1;
+    if (s.langs?.includes('EN')) return 2;
+    if (isRezka) return 3;
+    if (isPl || isEs) return 4;
+    if (isUa) return 5;
+    return 6;
+  }
+  if (appLanguage === 'pl') {
+    if (id === 'pl-vidsrc-wtf' || id === 'pl-vidnest') return 0;
+    if (isPl) return 1;
+    if (isEn) return 2;
+    if (isEs) return 3;
+    if (isRezka || isUa) return 4;
+    return 5;
+  }
+  if (appLanguage === 'es') {
+    if (id === 'es-vidsrc-wtf' || id === 'es-vidfast' || id === 'es-vidnest') return 0;
+    if (isEs) return 1;
+    if (isEn) return 2;
+    if (isPl) return 3;
+    if (isRezka || isUa) return 4;
+    return 5;
+  }
+  if (appLanguage === 'ru') {
+    if (id === 'rezka-embess') return 0;
+    if (isRezka) return 1;
+    if (id === 'kinobox-multi' || s.langs?.includes('RU')) return 2;
+    if (isUa) return 3;
+    if (isEn) return 4;
+    return 5;
+  }
+
+  // Default: 'uk'
+  if (id === 'rezka-embess') return 0;
+  if (isRezka) return 1;
+  if (isUa) return 2;
+  if (s.langs?.includes('UA')) return 3;
+  if (isEn) return 4;
+  if (isPl) return 5;
+  if (isEs) return 6;
+  return 7;
+}
+
 export function buildServers(
   media: MediaItem,
   season: number = 1,
-  episode: number = 1
+  episode: number = 1,
+  appLanguage: SupportedLanguage = 'uk'
 ): StreamServer[] {
   const ids = getCachedIds(media);
   const ctx: Ctx = {
@@ -676,11 +837,12 @@ export function buildServers(
     series: isSeriesLike(media),
     s: season || 1,
     e: episode || 1,
+    appLang: appLanguage,
   };
 
   const servers: StreamServer[] = [];
 
-  // 1. Always place primary HDRezka mirrors FIRST (#1 & #2 & #3 & #4)
+  // 1. Primary HDRezka mirrors
   const rezkaPrimaryIds = ['rezka-embess', 'rezka-namy', 'rezka-kinogram', 'rezka-delivembd'];
   for (const rId of rezkaPrimaryIds) {
     const def = PROVIDERS.find((p) => p.id === rId);
@@ -698,7 +860,7 @@ export function buildServers(
     }
   }
 
-  // 2. UAKino / Ashdi VIP Ukrainian Dubbing (ALWAYS available right after HDRezka!)
+  // 2. UAKino / Ashdi VIP Ukrainian Dubbing
   const ua = getCachedUaServer(media, ctx.s);
   if (ua && !servers.some((s) => s.id === ua.id)) {
     servers.push(ua);
@@ -734,7 +896,7 @@ export function buildServers(
     }
   }
 
-  // 3. Build remaining configured multi-language providers in strict hierarchy order
+  // 3. Build remaining configured multi-language providers
   for (const p of PROVIDERS) {
     if (servers.some((s) => s.id === p.id)) continue;
     const url = p.build(ctx);
@@ -750,8 +912,19 @@ export function buildServers(
     }
   }
 
+  // Sort embed servers according to active appLanguage while keeping stable order inside each tier
+  const sortedEmbeds = servers
+    .map((s, i) => ({ s, i }))
+    .sort((a, b) => {
+      const tDiff =
+        hierarchyTierForLanguage(a.s, appLanguage) - hierarchyTierForLanguage(b.s, appLanguage);
+      if (tDiff !== 0) return tDiff;
+      return a.i - b.i;
+    })
+    .map((x) => x.s);
+
   // 4. Trailer channel
-  servers.push(
+  sortedEmbeds.push(
     media.trailerYoutubeId
       ? {
           id: 'youtube-trailer',
@@ -772,7 +945,7 @@ export function buildServers(
   );
 
   // 5. Custom direct M3U8 / MP4 stream channel
-  servers.push({
+  sortedEmbeds.push({
     id: 'custom-stream',
     name: '📡 Прямий потік M3U8 / MP4',
     badge: 'HLS/MP4',
@@ -780,7 +953,7 @@ export function buildServers(
     mode: 'native',
   });
 
-  return servers;
+  return sortedEmbeds;
 }
 
 // ───────────────────────────── Health probing ─────────────────────────────
@@ -875,24 +1048,16 @@ export async function probeServers(
 const rank = (h: ServerHealth | undefined) =>
   h === 'ok' ? 0 : h === 'unknown' || h === 'checking' || !h ? 1 : 2;
 
-const hierarchyTier = (s: StreamServer): number => {
-  if (s.id === 'rezka-embess') return 0;
-  if (s.id.startsWith('rezka-')) return 1;
-  if (s.id === 'ua-ashdi' || s.id.startsWith('ua-')) return 2;
-  if (s.langs?.includes('UA')) return 3;
-  return 4;
-};
-
 /**
- * Stable hierarchy sort:
- * 1) Working HDRezka servers ALWAYS come first (#1 in hierarchy)!
- * 2) Followed by Ukrainian (🇺🇦 UA) servers
- * 3) Followed by other working embed servers in language order (EN, PL, ES, MULTI)
- * 4) Dead servers last, and trailer/custom at the end.
+ * Stable hierarchy sort parameterized by active appLanguage:
+ * 1) Embed servers come before trailer/custom, alive servers before dead ones
+ * 2) Priority tier according to appLanguage (uk / en / pl / es / ru)
+ * 3) Health rank (ok -> unknown -> dead)
  */
 export function orderByHealth(
   servers: StreamServer[],
-  health: Map<string, ServerHealth> | Record<string, ServerHealth>
+  health: Map<string, ServerHealth> | Record<string, ServerHealth>,
+  appLanguage: SupportedLanguage = 'uk'
 ): StreamServer[] {
   const get = (id: string) => (health instanceof Map ? health.get(id) : health[id]);
   return servers
@@ -906,7 +1071,8 @@ export function orderByHealth(
       const bDead = rank(get(b.s.id)) === 2 ? 1 : 0;
       if (aDead !== bDead) return aDead - bDead;
 
-      const tDiff = hierarchyTier(a.s) - hierarchyTier(b.s);
+      const tDiff =
+        hierarchyTierForLanguage(a.s, appLanguage) - hierarchyTierForLanguage(b.s, appLanguage);
       if (tDiff !== 0) return tDiff;
 
       const d = rank(get(a.s.id)) - rank(get(b.s.id));
