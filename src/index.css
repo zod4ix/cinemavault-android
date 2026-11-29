@@ -74,8 +74,22 @@ html, body, #root {
 }
 
 /* Hide scrollbars completely when fullscreen player is open or inside iframes */
-body:has([data-cinema-player-fullscreen="true"]) {
+html:has([data-cinema-player-fullscreen="true"]),
+body:has([data-cinema-player-fullscreen="true"]),
+html:has(:fullscreen),
+body:has(:fullscreen) {
   overflow: hidden !important;
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+
+html:has([data-cinema-player-fullscreen="true"])::-webkit-scrollbar,
+body:has([data-cinema-player-fullscreen="true"])::-webkit-scrollbar,
+html:has(:fullscreen)::-webkit-scrollbar,
+body:has(:fullscreen)::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
 }
 
 iframe {
