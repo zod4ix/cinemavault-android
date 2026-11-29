@@ -1,6 +1,7 @@
 import { MediaItem, PlaybackProgress } from '../types/movie';
 import { storageService, UserSettings } from './storage';
 import { collectDeviceTelemetry } from './telemetry';
+import { APP_VERSION } from './updater';
 
 export interface ConnectedDevice {
   deviceId: string;
@@ -245,6 +246,7 @@ class AuthSyncService {
     if (!this.currentDevice) return;
     this.currentDevice.lastActiveAt = Date.now();
     this.currentDevice.isOnline = true;
+    this.currentDevice.appVersion = APP_VERSION;
     if (mediaTitle !== undefined) {
       this.currentDevice.currentMediaTitle = mediaTitle;
     }
@@ -288,12 +290,14 @@ class AuthSyncService {
 
   public getConnectedDevices(): ConnectedDevice[] {
     const now = Date.now();
+    const myId = this.getCurrentDeviceId();
     return this.connectedDevices
       .filter((d) => !this.revokedDeviceIds.has(d.deviceId))
       .map((d) => ({
         ...d,
+        appVersion: d.deviceId === myId ? APP_VERSION : d.appVersion,
         isOnline:
-          d.deviceId === this.getCurrentDeviceId() || now - (d.lastActiveAt || 0) < 5 * 60 * 1000,
+          d.deviceId === myId || now - (d.lastActiveAt || 0) < 5 * 60 * 1000,
       }));
   }
 
@@ -1059,7 +1063,7 @@ class AuthSyncService {
   public exportBackupJson(): string {
     const data = {
       app: 'CinemaVault PRO',
-      version: '3.7.5',
+      version: APP_VERSION,
       exportedAt: new Date().toISOString(),
       profile: this.profile,
       favorites: storageService.getFavorites(),

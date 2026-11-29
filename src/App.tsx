@@ -17,7 +17,7 @@ import { searchEverywhere, fetchCatalogPage } from './services/search';
 import { isRussianOrSoviet } from './services/contentFilter';
 import { deduplicateMediaItems } from './services/mediaDedupe';
 import { rezkaService } from './services/rezka';
-import { storageService } from './services/storage';
+import { storageService, VideoQualityPref } from './services/storage';
 import { MediaItem, MediaSource, Episode, PlaybackProgress, CatalogFilter } from './types/movie';
 import {
   Film,
@@ -109,6 +109,7 @@ const MainAppContent: React.FC = () => {
     media: MediaItem;
     source: MediaSource;
     episode?: Episode;
+    quality?: VideoQualityPref;
   } | null>(null);
 
   const [favorites, setFavorites] = useState<MediaItem[]>([]);
@@ -487,6 +488,7 @@ const MainAppContent: React.FC = () => {
         media,
         source: syncSources[0],
         episode,
+        quality: storageService.getSettings().defaultQuality || 'auto',
       });
     }
   };
@@ -504,6 +506,7 @@ const MainAppContent: React.FC = () => {
         setActivePlayback({
           media,
           source: syncSources[0],
+          quality: storageService.getSettings().defaultQuality || 'auto',
           episode: prog.episodeNumber
             ? {
                 id:
@@ -1104,13 +1107,17 @@ const MainAppContent: React.FC = () => {
 
       {/* Modals & Fullscreen Player */}
       <MediaModal
-        media={selectedMedia}
+        media={activePlayback ? null : selectedMedia}
         onClose={() => setSelectedMedia(null)}
         onSelectMedia={(item) => setSelectedMedia(item)}
         favorites={favorites}
-        onPlayOnline={(media, src, ep) => {
-          setSelectedMedia(null);
-          setActivePlayback({ media, source: src, episode: ep });
+        onPlayOnline={(media, src, ep, q) => {
+          setActivePlayback({
+            media,
+            source: src,
+            episode: ep,
+            quality: q || storageService.getSettings().defaultQuality || 'auto',
+          });
         }}
         isFavorite={
           selectedMedia
@@ -1142,6 +1149,7 @@ const MainAppContent: React.FC = () => {
                   ? 'trailer'
                   : 'embed'
           }
+          initialQuality={activePlayback.quality}
           magnet={activePlayback.source.magnet}
           onClose={() => setActivePlayback(null)}
           episodeId={activePlayback.episode?.id}

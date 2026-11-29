@@ -311,6 +311,10 @@ public class MainActivity extends BridgeActivity {
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
+                if (nativeVideoOverlay != null && nativeVideoOverlay.isShowing()) {
+                    nativeVideoOverlay.close(false);
+                    return;
+                }
                 if (customFullscreenView != null) {
                     exitCustomFullscreenView();
                     return;
@@ -368,6 +372,16 @@ public class MainActivity extends BridgeActivity {
             }
 
             @Override
+            public void onSilentHide() {
+                if (bridge != null && bridge.getWebView() != null) {
+                    WebView wv = bridge.getWebView();
+                    wv.setVisibility(View.VISIBLE);
+                    wv.requestFocus();
+                }
+                exitImmersiveLandscape();
+            }
+
+            @Override
             public void onError(String message) {
                 if (bridge != null && bridge.getWebView() != null) {
                     WebView wv = bridge.getWebView();
@@ -383,6 +397,30 @@ public class MainActivity extends BridgeActivity {
                     );
                 }
                 exitImmersiveLandscape();
+            }
+
+            @Override
+            public void onQualitySelected(String quality) {
+                if (bridge == null || bridge.getWebView() == null) return;
+                String safeQ = (quality != null ? quality : "auto")
+                    .replace("\\", "\\\\")
+                    .replace("'", "\\'");
+                bridge.getWebView().evaluateJavascript(
+                    "if(window.__cinemaOnNativeQualitySelected){window.__cinemaOnNativeQualitySelected('" + safeQ + "');}",
+                    null
+                );
+            }
+
+            @Override
+            public void onServerSelected(String serverId) {
+                if (bridge == null || bridge.getWebView() == null) return;
+                String safeId = (serverId != null ? serverId : "")
+                    .replace("\\", "\\\\")
+                    .replace("'", "\\'");
+                bridge.getWebView().evaluateJavascript(
+                    "if(window.__cinemaOnNativeServerSelected){window.__cinemaOnNativeServerSelected('" + safeId + "');}",
+                    null
+                );
             }
         });
         FrameLayout decorOverlayRoot = (FrameLayout) getWindow().getDecorView();
@@ -882,6 +920,16 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (nativeVideoOverlay != null && nativeVideoOverlay.isShowing()) {
+            if (event != null && event.getActionMasked() == MotionEvent.ACTION_BUTTON_PRESS) {
+                int btn = event.getActionButton();
+                if (btn == MotionEvent.BUTTON_SECONDARY || btn == MotionEvent.BUTTON_BACK) {
+                    nativeVideoOverlay.close(false);
+                    return true;
+                }
+            }
+            return super.dispatchGenericMotionEvent(event);
+        }
         if (event != null) {
             int action = event.getActionMasked();
             if (
@@ -946,6 +994,23 @@ public class MainActivity extends BridgeActivity {
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
         if (event == null || isSynthesizingTouch) {
+            return super.dispatchTouchEvent(event);
+        }
+
+        if (nativeVideoOverlay != null && nativeVideoOverlay.isShowing()) {
+            int source = event.getSource();
+            int toolType = event.getPointerCount() > 0 ? event.getToolType(0) : MotionEvent.TOOL_TYPE_UNKNOWN;
+            boolean isMouse =
+                (source & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE ||
+                toolType == MotionEvent.TOOL_TYPE_MOUSE;
+            if (
+                isMouse &&
+                event.getActionMasked() == MotionEvent.ACTION_DOWN &&
+                (event.getButtonState() & (MotionEvent.BUTTON_SECONDARY | MotionEvent.BUTTON_BACK)) != 0
+            ) {
+                nativeVideoOverlay.close(false);
+                return true;
+            }
             return super.dispatchTouchEvent(event);
         }
 
@@ -1056,7 +1121,7 @@ public class MainActivity extends BridgeActivity {
         long now = SystemClock.uptimeMillis();
 
         if (nativeVideoOverlay != null && nativeVideoOverlay.isShowing()) {
-            if (nativeVideoOverlay.handleKeyEvent(event)) return true;
+            return nativeVideoOverlay.handleKeyEvent(event);
         }
 
         // 1. Handle D-Pad Directional Keys directly via JS bridge so cross-origin iframes
@@ -1189,6 +1254,38 @@ public class MainActivity extends BridgeActivity {
         exitImmersiveLandscape();
     }
 
+    private boolean isTvOrProjectorDevice() {
+        try {
+            PackageManager pm = getPackageManager();
+            boolean isTv = pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+                (getResources().getConfiguration().uiMode & Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION;
+            if (isTv) return true;
+            String combinedLower = (
+                (Build.MANUFACTURER != null ? Build.MANUFACTURER : "") + " " +
+                (Build.BRAND != null ? Build.BRAND : "") + " " +
+                (Build.MODEL != null ? Build.MODEL : "") + " " +
+                (Build.PRODUCT != null ? Build.PRODUCT : "")
+            ).toLowerCase(Locale.US);
+            return combinedLower.contains("projector") ||
+                combinedLower.contains("hy300") ||
+                combinedLower.contains("hy320") ||
+                combinedLower.contains("xgimi") ||
+                combinedLower.contains("wanbo") ||
+                combinedLower.contains("dangbei") ||
+                combinedLower.contains("formovie");
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private String getAppVersionName() {
+        try {
+            String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            if (v != null && !v.trim().isEmpty()) return v.trim();
+        } catch (Exception ignored) {}
+        return "3.7.7";
+    }
+
     private void enterImmersiveLandscape() {
         runOnUiThread(() -> {
             if (!isPlayerLandscape) {
@@ -1199,7 +1296,12 @@ public class MainActivity extends BridgeActivity {
                 }
             }
             isPlayerLandscape = true;
-            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+            // TVs & Projectors are already fixed landscape; forcing sensor orientation causes surface flicker on some projectors
+            if (!isTvOrProjectorDevice()) {
+                try {
+                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                } catch (Exception ignored) {}
+            }
             WindowInsetsControllerCompat controller =
                 WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
             if (controller != null) {
@@ -1219,34 +1321,36 @@ public class MainActivity extends BridgeActivity {
             final boolean wasPortrait = (orientationBeforeFullscreen == Configuration.ORIENTATION_PORTRAIT);
             orientationBeforeFullscreen = Configuration.ORIENTATION_UNDEFINED;
 
-            if (wasPortrait) {
-                // Device (especially tablet or phone) was in vertical (portrait) orientation before entering fullscreen!
-                // Force immediate return to portrait orientation so the tablet does not stay trapped in landscape:
-                try {
-                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
-                } catch (Exception ignored) {}
-
-                // Once orientation animation settles, allow natural user orientation sensor to take over
-                View decor = getWindow().getDecorView();
-                decor.postDelayed(() -> {
-                    if (!isPlayerLandscape) {
-                        try {
-                            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_USER);
-                        } catch (Exception ignored) {
-                            try {
-                                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
-                            } catch (Exception ignored2) {}
-                        }
-                    }
-                }, 600);
-            } else {
-                // TV, projector, or tablet already naturally held in landscape:
-                try {
-                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_USER);
-                } catch (Exception ignored) {
+            if (!isTvOrProjectorDevice()) {
+                if (wasPortrait) {
+                    // Device (especially tablet or phone) was in vertical (portrait) orientation before entering fullscreen!
+                    // Force immediate return to portrait orientation so the tablet does not stay trapped in landscape:
                     try {
-                        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
-                    } catch (Exception ignored2) {}
+                        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                    } catch (Exception ignored) {}
+
+                    // Once orientation animation settles, allow natural user orientation sensor to take over
+                    View decor = getWindow().getDecorView();
+                    decor.postDelayed(() -> {
+                        if (!isPlayerLandscape) {
+                            try {
+                                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_USER);
+                            } catch (Exception ignored) {
+                                try {
+                                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                                } catch (Exception ignored2) {}
+                            }
+                        }
+                    }, 600);
+                } else {
+                    // Tablet already naturally held in landscape:
+                    try {
+                        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_USER);
+                    } catch (Exception ignored) {
+                        try {
+                            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                        } catch (Exception ignored2) {}
+                    }
                 }
             }
 
@@ -1647,6 +1751,13 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
+        public void setPreferredQuality(String quality) {
+            if (nativeVideoOverlay != null) {
+                nativeVideoOverlay.setPreferredQuality(quality);
+            }
+        }
+
+        @JavascriptInterface
         public void playNativeStream(
             String url,
             String title,
@@ -1658,11 +1769,31 @@ public class MainActivity extends BridgeActivity {
             String subtitlesJson,
             boolean liveStream
         ) {
+            playNativeStreamWithOptions(
+                url, title, subtitle, startSeconds, referer,
+                audioLabelsJson, preferredAudioIdx, subtitlesJson,
+                liveStream, "auto", "[]", ""
+            );
+        }
+
+        @JavascriptInterface
+        public void playNativeStreamWithOptions(
+            String url,
+            String title,
+            String subtitle,
+            double startSeconds,
+            String referer,
+            String audioLabelsJson,
+            int preferredAudioIdx,
+            String subtitlesJson,
+            boolean liveStream,
+            String preferredQuality,
+            String serversJson,
+            String currentServerId
+        ) {
             if (url == null || url.trim().isEmpty() || nativeVideoOverlay == null) return;
             final String cleanUrl = url.trim();
-            PackageManager pm = getPackageManager();
-            final boolean isTvDevice = pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
-                (getResources().getConfiguration().uiMode & Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION;
+            final boolean isTvDevice = isTvOrProjectorDevice();
 
             runOnUiThread(() -> {
                 if (bridge != null && bridge.getWebView() != null) {
@@ -1679,15 +1810,18 @@ public class MainActivity extends BridgeActivity {
                     preferredAudioIdx,
                     subtitlesJson,
                     liveStream,
-                    isTvDevice
+                    isTvDevice,
+                    preferredQuality,
+                    serversJson,
+                    currentServerId
                 );
             });
         }
 
         @JavascriptInterface
         public void stopNativeStream() {
-            if (nativeVideoOverlay != null && nativeVideoOverlay.isShowing()) {
-                nativeVideoOverlay.close(false);
+            if (nativeVideoOverlay != null) {
+                nativeVideoOverlay.hideSilently();
             }
         }
 
@@ -1706,8 +1840,9 @@ public class MainActivity extends BridgeActivity {
                     startActivity(intent);
                 } catch (Exception noBrowserException) {
                     // Projector has no browser installed: fall back to direct in-app APK download!
+                    String ver = getAppVersionName();
                     downloadAndInstallApkInternal(
-                        "https://github.com/zod4ix/cinemavault-android/raw/main/CinemaVault-PRO-v3.7.7.apk"
+                        "https://github.com/zod4ix/cinemavault-android/raw/main/CinemaVault-PRO-v" + ver + ".apk"
                     );
                 }
             });

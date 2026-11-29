@@ -20,7 +20,7 @@ import {
 } from 'lucide-react';
 import { MediaItem } from '../types/movie';
 import { getSocialShareLinks, SocialShareLink } from '../services/deepLink';
-import { openExternalDownload } from '../services/updater';
+import { APP_VERSION, openExternalDownload } from '../services/updater';
 import { authSyncService, ConnectedDevice } from '../services/authSync';
 
 interface ShareModalProps {
@@ -235,7 +235,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ media, isOpen, onClose }
               <h3 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
                 <span>Поділитися фільмом</span>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-500/20 text-blue-300 border border-blue-500/30">
-                  REALTIME v3.7.5
+                  REALTIME v{APP_VERSION}
                 </span>
               </h3>
               <p className="text-xs text-slate-400">
@@ -565,7 +565,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ media, isOpen, onClose }
 
         {/* Footer */}
         <div className="px-5 py-3 border-t border-slate-800/80 bg-[#0d1322] flex items-center justify-between text-[11px] text-slate-400">
-          <span>CinemaVault PRO v3.7.5 • Universal Realtime Share</span>
+          <span>CinemaVault PRO v{APP_VERSION} • Universal Realtime Share</span>
           <button
             type="button"
             onClick={onClose}

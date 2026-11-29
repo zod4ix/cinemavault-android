@@ -13,6 +13,8 @@
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite",
+    "sync:version": "node scripts/sync_version.mjs",
+    "prebuild": "node -e \"if(require('fs').existsSync('scripts/sync_version.mjs')) import('./scripts/sync_version.mjs')\"",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "test": "node scripts/qa_test_suite.mjs",

@@ -30,6 +30,7 @@ import {
 } from '../services/authSync';
 import { storageService } from '../services/storage';
 import { scrollElementIntoViewSafe } from '../services/spatialNav';
+import { APP_VERSION } from '../services/updater';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -618,7 +619,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <h2 className="text-base sm:text-lg font-black text-white flex items-center gap-2">
                 <span>Екосистема & Синхронізація</span>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-500/20 text-blue-300 border border-blue-500/30">
-                  REALTIME v3.7.5
+                  REALTIME v{APP_VERSION}
                 </span>
               </h2>
               <p className="text-xs text-slate-400">
@@ -1200,7 +1201,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                           <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-2 mt-0.5">
                             <span>{dev.deviceType}</span>
                             <span>•</span>
-                            <span>v{dev.appVersion || '3.7.5'}</span>
+                            <span>v{(isThisDevice ? APP_VERSION : dev.appVersion) || APP_VERSION}</span>
                             <span>•</span>
                             <span>Активність: {formatRelativeTime(dev.lastActiveAt)}</span>
                           </div>

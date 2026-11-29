@@ -5,6 +5,7 @@ import {
   ChevronLeft, ChevronRight, Share2
 } from 'lucide-react';
 import { MediaItem, Season, Episode, MediaSource, TorrentItem } from '../types/movie';
+import { storageService, VideoQualityPref } from '../services/storage';
 import { tmdbService, createPosterFallback } from '../services/tmdb';
 import { formatRating } from '../services/rating';
 import { rezkaService } from '../services/rezka';
@@ -24,7 +25,7 @@ import { ShareModal } from './ShareModal';
 interface MediaModalProps {
   media: MediaItem | null;
   onClose: () => void;
-  onPlayOnline: (media: MediaItem, source: MediaSource, episode?: Episode) => void;
+  onPlayOnline: (media: MediaItem, source: MediaSource, episode?: Episode, quality?: VideoQualityPref) => void;
   isFavorite: boolean;
   onToggleFavorite: (media: MediaItem) => void;
   onSelectMedia?: (media: MediaItem) => void;
@@ -57,6 +58,9 @@ export const MediaModal: React.FC<MediaModalProps> = ({
   const [similarItems, setSimilarItems] = useState<SimilarMediaItem[]>([]);
   const [loadingSimilar, setLoadingSimilar] = useState<boolean>(false);
   const [showShareModal, setShowShareModal] = useState<boolean>(false);
+  const [preferredQuality, setPreferredQuality] = useState<VideoQualityPref>(
+    () => storageService.getSettings().defaultQuality || 'auto'
+  );
   const watchNowBtnRef = useRef<HTMLButtonElement>(null);
   const modalScrollRef = useRef<HTMLDivElement>(null);
   const similarRowRef = useRef<HTMLDivElement>(null);
@@ -211,6 +215,11 @@ export const MediaModal: React.FC<MediaModalProps> = ({
     });
   };
 
+  const handleSelectQuality = (q: VideoQualityPref) => {
+    setPreferredQuality(q);
+    storageService.saveSettings({ defaultQuality: q });
+  };
+
   if (!media) return null;
 
   const handleShareMovie = () => {
@@ -247,7 +256,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
       }],
       status: 'working',
     };
-    onPlayOnline(media, torrentSource, selectedEpisode);
+    onPlayOnline(media, torrentSource, selectedEpisode, preferredQuality);
   };
 
   const handleDownloadDirectOrTorrents = () => {
@@ -344,7 +353,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                 ref={watchNowBtnRef}
                 type="button"
                 onClick={() => {
-                  if (sources[0]) onPlayOnline(media, sources[0], selectedEpisode);
+                  if (sources[0]) onPlayOnline(media, sources[0], selectedEpisode, preferredQuality);
                 }}
                 tabIndex={0}
                 className="px-5 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold text-xs sm:text-sm flex items-center gap-2 shadow-xl shadow-red-600/40 active:scale-95 transition-all tv-btn-focus focus:outline-none"
@@ -492,6 +501,44 @@ export const MediaModal: React.FC<MediaModalProps> = ({
             </div>
           )}
 
+          {/* Pre-watch Quality Selector (applies immediately to ExoPlayer, HLS.js & Web Player) */}
+          <div className="p-3 rounded-xl bg-emerald-950/25 border border-emerald-500/25 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-extrabold text-emerald-300 flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Якість відео перед переглядом:</span>
+              </span>
+              <span className="text-[11px] font-bold text-slate-400">
+                {preferredQuality === 'auto' ? 'Авто (Макс.)' : preferredQuality}
+              </span>
+            </div>
+            <div data-nav-row="modal-quality-row" className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5">
+              {(
+                [
+                  { id: 'auto', label: '⚡ Авто (Макс.)' },
+                  { id: '4K', label: '💎 4K (2160p)' },
+                  { id: '1080p', label: '📺 1080p FHD' },
+                  { id: '720p', label: '⚡ 720p HD' },
+                  { id: '480p', label: '📱 480p SD' },
+                ] as const
+              ).map((qOpt) => (
+                <button
+                  key={qOpt.id}
+                  type="button"
+                  tabIndex={0}
+                  onClick={() => handleSelectQuality(qOpt.id)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap border transition-all tv-btn-focus focus:outline-none ${
+                    preferredQuality === qOpt.id
+                      ? 'bg-emerald-600 text-white border-emerald-400 shadow-md shadow-emerald-600/30'
+                      : 'bg-white/5 text-slate-300 border-white/10 hover:bg-white/15'
+                  }`}
+                >
+                  {qOpt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {/* TAB 1: EPISODES SELECTOR */}
           {activeTab === 'episodes' && (
             <div className="space-y-4">
@@ -542,7 +589,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                               if (e.key === 'Enter' || e.key === ' ') {
                                 e.preventDefault();
                                 setSelectedEpisode(ep);
-                                if (sources[0]) onPlayOnline(media, sources[0], ep);
+                                if (sources[0]) onPlayOnline(media, sources[0], ep, preferredQuality);
                               }
                             }}
                             className={`p-3 rounded-xl border cursor-pointer flex items-center justify-between gap-3 transition-all tv-btn-focus focus:outline-none ${
@@ -567,7 +614,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setSelectedEpisode(ep);
-                                if (sources[0]) onPlayOnline(media, sources[0], ep);
+                                if (sources[0]) onPlayOnline(media, sources[0], ep, preferredQuality);
                               }}
                               className="p-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white shrink-0 active:scale-95 transition-transform shadow-md shadow-red-600/30 tv-btn-focus focus:outline-none"
                               title={t('watchNow')}
@@ -726,7 +773,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                           )}
 
                           <button
-                            onClick={() => onPlayOnline(media, src, selectedEpisode)}
+                            onClick={() => onPlayOnline(media, src, selectedEpisode, preferredQuality)}
                             tabIndex={0}
                             className="px-5 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold text-xs sm:text-sm flex items-center gap-2 shadow-lg shadow-red-600/30 active:scale-95 transition-all tv-btn-focus focus:outline-none"
                           >
@@ -951,7 +998,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                             onPlay={(clicked) => {
                               rezkaService.resolveSources(clicked, 1, 1, { language }).then((resolvedSources) => {
                                 if (resolvedSources[0]) {
-                                  onPlayOnline(clicked, resolvedSources[0]);
+                                  onPlayOnline(clicked, resolvedSources[0], undefined, preferredQuality);
                                 }
                               });
                             }}

@@ -1,5 +1,16 @@
 apply plugin: 'com.android.application'
 
+def pkgVersionName = "3.7.7"
+try {
+    def pkgFile = file('../../package.json')
+    if (pkgFile.exists()) {
+        def pkgJson = new groovy.json.JsonSlurper().parse(pkgFile)
+        if (pkgJson?.version) {
+            pkgVersionName = pkgJson.version.toString().trim()
+        }
+    }
+} catch (Exception ignored) {}
+
 android {
     namespace = "net.cinemavault.app"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -8,7 +19,7 @@ android {
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 27
-        versionName "3.7.7"
+        versionName pkgVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

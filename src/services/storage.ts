@@ -10,9 +10,11 @@ const SETTINGS_KEY = 'cinemavault_settings_v2';
 const LEGACY_FAVORITES_KEY = 'cinemavault_favorites';
 const LEGACY_HISTORY_KEY = 'cinemavault_history';
 
+export type VideoQualityPref = 'auto' | '4K' | '1080p' | '720p' | '480p';
+
 export interface UserSettings {
   autoPlayNext: boolean;
-  defaultQuality: '1080p' | '720p' | '4K' | 'auto';
+  defaultQuality: VideoQualityPref;
   preferUkrainianAudio: boolean;
   filterOutCamRips: boolean;
   customRezkaMirror?: string;
@@ -20,7 +22,7 @@ export interface UserSettings {
 
 export const defaultSettings: UserSettings = {
   autoPlayNext: true,
-  defaultQuality: '1080p',
+  defaultQuality: 'auto',
   preferUkrainianAudio: true,
   filterOutCamRips: true,
 };

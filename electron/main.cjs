@@ -7,6 +7,18 @@ const os = require('os');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
+let PKG_VERSION = '3.7.7';
+try {
+  const pkgPath = path.join(__dirname, '..', 'package.json');
+  if (fs.existsSync(pkgPath)) {
+    PKG_VERSION = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version || PKG_VERSION;
+  } else if (typeof app.getVersion === 'function' && app.getVersion()) {
+    PKG_VERSION = app.getVersion();
+  }
+} catch {
+  // keep fallback
+}
+
 // Enable unrestricted media playback, HLS streaming, DNS-over-HTTPS & ECH (ISP block bypass)
 app.commandLine.appendSwitch('no-sandbox');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
@@ -888,7 +900,7 @@ function setupIpcHandlers() {
     // On desktop, map .apk download links to the corresponding desktop installer on GitHub Releases
     if (targetUrl.toLowerCase().endsWith('.apk')) {
       const verMatch = targetUrl.match(/v?(\d+\.\d+\.\d+)/i);
-      const ver = verMatch ? verMatch[1] : '3.7.7';
+      const ver = verMatch ? verMatch[1] : PKG_VERSION;
       targetUrl = `https://github.com/zod4ix/cinemavault-android/releases/download/v${ver}/CinemaVault-PRO-v${ver}-Windows.exe`;
     }
     downloadAndInstallDesktopUpdate(targetUrl);
@@ -1106,7 +1118,7 @@ function getDesktopTelemetryObject() {
       manufacturer: 'Apple',
       model: `${cpuModel} (${ramGb} GB RAM)`,
       arch,
-      appVersion: '3.7.7',
+      appVersion: PKG_VERSION,
       isFirstInstall,
       installedAt,
     };
@@ -1157,7 +1169,7 @@ function getDesktopTelemetryObject() {
     manufacturer: cpuBrand,
     model: `${cpuModel} (${ramGb} GB RAM)`,
     arch,
-    appVersion: '3.7.7',
+    appVersion: PKG_VERSION,
     isFirstInstall,
     installedAt,
   };
@@ -1188,7 +1200,7 @@ async function createWindow() {
     minHeight: 600,
     show: !isVerifyMode,
     backgroundColor: '#07090e',
-    title: 'CinemaVault PRO v3.7.7',
+    title: `CinemaVault PRO v${PKG_VERSION}`,
     icon: path.join(__dirname, winIconFile),
     autoHideMenuBar: true,
     fullscreenable: true,
@@ -1419,7 +1431,7 @@ if (!gotTheLock) {
               headers: {
                 'Content-Type': 'application/json',
                 'Content-Length': Buffer.byteLength(body),
-                'User-Agent': 'CinemaVault-PRO-Desktop/3.7.7',
+                'User-Agent': `CinemaVault-PRO-Desktop/${PKG_VERSION}`,
               },
               timeout: 7000,
             },

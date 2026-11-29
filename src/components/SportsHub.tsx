@@ -329,9 +329,11 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
       Boolean(window.AndroidCinemaBridge?.playNativeStream);
 
     if (canUseNativeOverlay && activePlayback) {
+      let isCleanedUp = false;
       setIframeLoading(false);
       window.__cinemaOnNativePlayerProgress = undefined;
       window.__cinemaOnNativePlayerClosed = (_c, _d, fallbackToWeb) => {
+        if (isCleanedUp) return;
         if (fallbackToWeb) {
           setForceSportsWebHls(true);
         } else {
@@ -339,6 +341,7 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
         }
       };
       window.__cinemaOnNativePlayerError = () => {
+        if (isCleanedUp) return;
         setForceSportsWebHls(true);
         switchToNextStreamNode('Потік зайнятий');
       };
@@ -356,6 +359,7 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
       );
 
       return () => {
+        isCleanedUp = true;
         window.__cinemaOnNativePlayerClosed = undefined;
         window.__cinemaOnNativePlayerError = undefined;
         try {

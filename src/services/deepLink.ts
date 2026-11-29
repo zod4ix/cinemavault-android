@@ -2,7 +2,7 @@ import { MediaItem } from '../types/movie';
 import { tmdbService, CURATED_CATALOG, createPosterFallback } from './tmdb';
 import { getCinemetaMetaAny } from './cinemeta';
 import { searchEverywhere } from './search';
-import { VINEGRET_PORTAL_URL } from './updater';
+import { APP_VERSION, VINEGRET_PORTAL_URL } from './updater';
 
 export interface DeepLinkPayload {
   id: string;
@@ -82,8 +82,8 @@ ${shareUrl}
 🔑 Швидкий код фільму для пошуку в додатку: ${quickCode}
 
 ⬇️ Ще немає додатку? Завантажити в один клік:
-📱 Android (.apk): https://github.com/zod4ix/cinemavault-android/releases/download/v3.7.6/CinemaVault-PRO-v3.7.6.apk
-💻 Windows (.exe): https://github.com/zod4ix/cinemavault-android/releases/download/v3.7.6/CinemaVault-PRO-v3.7.6-Windows.exe`;
+📱 Android (.apk): https://github.com/zod4ix/cinemavault-android/releases/download/v${APP_VERSION}/CinemaVault-PRO-v${APP_VERSION}.apk
+💻 Windows (.exe): https://github.com/zod4ix/cinemavault-android/releases/download/v${APP_VERSION}/CinemaVault-PRO-v${APP_VERSION}-Windows.exe`;
 }
 
 export interface SocialShareLink {

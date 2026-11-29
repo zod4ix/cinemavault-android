@@ -40,7 +40,7 @@ import {
   ServerHealth,
 } from '../services/servers';
 import { rememberWorkingServer } from '../services/rezka';
-import { storageService } from '../services/storage';
+import { storageService, VideoQualityPref } from '../services/storage';
 import { authSyncService } from '../services/authSync';
 import { torrentService, matchesTorrentFilter } from '../services/torrent';
 import {
@@ -59,6 +59,7 @@ declare global {
       openExternalUrl?: (url: string) => void;
       isNativePlayerSupported?: () => boolean;
       setPreferredAudioLanguage?: (lang: string) => void;
+      setPreferredQuality?: (quality: string) => void;
       playNativeStream?: (
         url: string,
         title: string,
@@ -70,12 +71,28 @@ declare global {
         subtitlesJson: string,
         liveStream: boolean
       ) => void;
+      playNativeStreamWithOptions?: (
+        url: string,
+        title: string,
+        subtitle: string,
+        startSeconds: number,
+        referer: string,
+        audioLabelsJson: string,
+        preferredAudioIdx: number,
+        subtitlesJson: string,
+        liveStream: boolean,
+        preferredQuality: string,
+        serversJson: string,
+        currentServerId: string
+      ) => void;
       stopNativeStream?: () => void;
     };
     __cinemaHandlePlayerBack?: () => boolean;
     __cinemaOnNativePlayerProgress?: (curSec: number, durSec: number, playing: boolean) => void;
     __cinemaOnNativePlayerClosed?: (curSec: number, durSec: number, fallbackToWeb: boolean) => void;
     __cinemaOnNativePlayerError?: (message: string) => void;
+    __cinemaOnNativeQualitySelected?: (quality: string) => void;
+    __cinemaOnNativeServerSelected?: (serverId: string) => void;
     webtor?: any;
   }
 }
@@ -95,6 +112,7 @@ interface VideoPlayerProps {
   embedUrl?: string;
   servers?: StreamServer[];
   initialMode?: 'native' | 'embed' | 'trailer' | 'torrent';
+  initialQuality?: VideoQualityPref;
   onClose: () => void;
   episodeId?: string | number;
   seasonNumber?: number;
@@ -110,6 +128,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   embedUrl,
   servers: initialServers,
   initialMode = 'embed',
+  initialQuality,
   onClose,
   episodeId,
   seasonNumber: initialSeason,
@@ -169,9 +188,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [torrentLangFilter, setTorrentLangFilter] = useState<string>('all');
 
   // Pro Media Center Settings State (Audio Boost, Aspect Ratio, Playback Speed, Projector Picture Preset)
-  const [preferredQuality, setPreferredQuality] = useState<'4K' | '1080p' | '720p' | '480p'>(
-    media.quality?.includes('4K') ? '4K' : '1080p'
+  const [preferredQuality, setPreferredQuality] = useState<VideoQualityPref>(
+    () => initialQuality || storageService.getSettings().defaultQuality || 'auto'
   );
+  const preferredQualityRef = useRef<VideoQualityPref>(preferredQuality);
+  preferredQualityRef.current = preferredQuality;
+  const [forceHtml5Fallback, setForceHtml5Fallback] = useState<boolean>(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1.0);
   const [aspectMode, setAspectMode] = useState<'contain' | 'cover' | 'fill' | 'zoom115'>('contain');
   const [audioBoostLevel, setAudioBoostLevel] = useState<number>(1.0);
@@ -780,13 +802,23 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     showOsd(next ? '🗖 ' + (t('enterFullscreen') || 'Повний екран') : '🗗 ' + (t('exitFullscreen') || 'Звичайний екран'));
   };
 
-  // Initialize Hardware ExoPlayer (Android TV/Mobile) OR Fast-Startup HLS.js (<video>) for native & extracted direct streams
+  // Initialize Hardware ExoPlayer (Android TV/Mobile/Projector) OR Fast-Startup HLS.js (<video>) for native & extracted direct streams
+  const extractedDirectRef = useRef(extractedDirect);
+  extractedDirectRef.current = extractedDirect;
+  const availableServersRef = useRef(availableServers);
+  availableServersRef.current = availableServers;
+  const activeStreamUrl = isNativeVideoMode && activeServer
+    ? isDirectHlsActive
+      ? extractedDirect?.hlsUrl || ''
+      : customStreamUrl.trim() || selectedQuality.url || activeServer.url || ''
+    : '';
+  const [hlsLevels, setHlsLevels] = useState<Array<{ index: number; height: number; bitrate: number }>>([]);
+
   useEffect(() => {
-    if (!isNativeVideoMode || !activeServer) return;
-    const streamToPlay = isDirectHlsActive
-      ? extractedDirect!.hlsUrl
-      : customStreamUrl.trim() || selectedQuality.url || activeServer.url;
-    if (!streamToPlay) return;
+    if (!isNativeVideoMode || !activeServer || !activeStreamUrl) return;
+    const streamToPlay = activeStreamUrl;
+    const curExtracted = extractedDirectRef.current;
+    let isCleanedUp = false;
 
     const saved = storageService.getProgress(media.id, episodeId);
     const initialTime =
@@ -794,19 +826,30 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         ? saved.currentTime
         : 0;
 
-    // 1. Android TV / Mobile: Use Hardware-Accelerated Native Media3 ExoPlayer Overlay (zero WebView compositing!)
+    // 1. Android TV / Projector / Mobile: Use Hardware-Accelerated Native Media3 ExoPlayer Overlay
     const canUseNativeOverlay =
+      !forceHtml5Fallback &&
       Boolean(window.AndroidCinemaBridge?.isNativePlayerSupported?.()) &&
-      Boolean(window.AndroidCinemaBridge?.playNativeStream) &&
+      Boolean(
+        window.AndroidCinemaBridge?.playNativeStreamWithOptions ||
+          window.AndroidCinemaBridge?.playNativeStream
+      ) &&
       (streamToPlay.includes('.m3u8') || streamToPlay.includes('.mp4'));
 
     if (canUseNativeOverlay) {
       setIframeLoading(false);
-      const audioNames = extractedDirect?.audioTracks?.map((a) => a.name) || [];
-      const prefIdx = extractedDirect ? extractedDirect.preferredAudioIndex : -1;
-      const subsJson = JSON.stringify(extractedDirect?.subtitles || []);
+      const audioNames = curExtracted?.audioTracks?.map((a) => a.name) || [];
+      const prefIdx = curExtracted ? curExtracted.preferredAudioIndex : -1;
+      const subsJson = JSON.stringify(curExtracted?.subtitles || []);
+      const serversJson = JSON.stringify(
+        availableServersRef.current
+          .filter((s) => s.mode !== 'torrent')
+          .slice(0, 14)
+          .map((s) => ({ id: s.id, name: s.name, badge: s.badge }))
+      );
 
       window.__cinemaOnNativePlayerProgress = (curSec, durSec, playing) => {
+        if (isCleanedUp) return;
         setCurrentTime(curSec);
         if (durSec > 0) setDuration(durSec);
         setIsPlaying(playing);
@@ -830,6 +873,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       };
 
       window.__cinemaOnNativePlayerClosed = (curSec, durSec, fallbackToWeb) => {
+        if (isCleanedUp) return;
         if (durSec > 10 && curSec > 2) {
           storageService.saveProgress({
             mediaId: media.id,
@@ -855,29 +899,74 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       };
 
       window.__cinemaOnNativePlayerError = () => {
+        if (isCleanedUp) return;
         if (activeServer.mode === 'embed') {
           setForceWebEmbed(true);
           showOsd('⚡ Перехід на веб-плеєр...');
+        } else {
+          setForceHtml5Fallback(true);
+          showOsd('⚡ Перехід на резервний HLS-плеєр...');
         }
       };
 
+      window.__cinemaOnNativeQualitySelected = (q) => {
+        if (isCleanedUp) return;
+        const norm: VideoQualityPref =
+          q === '4K' || q === '1080p' || q === '720p' || q === '480p' ? q : 'auto';
+        setPreferredQuality(norm);
+        storageService.saveSettings({ defaultQuality: norm });
+      };
+
+      window.__cinemaOnNativeServerSelected = (srvId) => {
+        if (isCleanedUp || !srvId) return;
+        userExplicitlySelectedServerRef.current = true;
+        autoFailoverTriedRef.current.clear();
+        setForceWebEmbed(false);
+        setForceHtml5Fallback(false);
+        setSelectedServerId(srvId);
+      };
+
       window.AndroidCinemaBridge?.setPreferredAudioLanguage?.(language);
-      window.AndroidCinemaBridge!.playNativeStream!(
-        streamToPlay,
-        title,
-        subtitle || (isSeries ? `Сезон ${activeSeason} • Серія ${activeEpisode}` : `${media.year || ''}`),
-        initialTime,
-        activeServer.url || '',
-        JSON.stringify(audioNames),
-        prefIdx,
-        subsJson,
-        false
-      );
+      window.AndroidCinemaBridge?.setPreferredQuality?.(preferredQualityRef.current);
+      const subText =
+        subtitle || (isSeries ? `Сезон ${activeSeason} • Серія ${activeEpisode}` : `${media.year || ''}`);
+
+      if (window.AndroidCinemaBridge?.playNativeStreamWithOptions) {
+        window.AndroidCinemaBridge.playNativeStreamWithOptions(
+          streamToPlay,
+          title,
+          subText,
+          initialTime,
+          activeServer.url || '',
+          JSON.stringify(audioNames),
+          prefIdx,
+          subsJson,
+          false,
+          preferredQualityRef.current,
+          serversJson,
+          activeServer.id
+        );
+      } else {
+        window.AndroidCinemaBridge!.playNativeStream!(
+          streamToPlay,
+          title,
+          subText,
+          initialTime,
+          activeServer.url || '',
+          JSON.stringify(audioNames),
+          prefIdx,
+          subsJson,
+          false
+        );
+      }
 
       return () => {
+        isCleanedUp = true;
         window.__cinemaOnNativePlayerProgress = undefined;
         window.__cinemaOnNativePlayerClosed = undefined;
         window.__cinemaOnNativePlayerError = undefined;
+        window.__cinemaOnNativeQualitySelected = undefined;
+        window.__cinemaOnNativeServerSelected = undefined;
         try {
           window.AndroidCinemaBridge?.stopNativeStream?.();
         } catch {
@@ -890,10 +979,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const video = videoRef.current;
     if (!video) return;
 
-    if (isDirectHlsActive && extractedDirect?.audioTracks?.length) {
-      const pref = extractedDirect.preferredAudioIndex;
+    if (isDirectHlsActive && curExtracted?.audioTracks?.length) {
+      const pref = curExtracted.preferredAudioIndex;
       setIframeVoices(
-        extractedDirect.audioTracks.map((a, idx) => ({
+        curExtracted.audioTracks.map((a, idx) => ({
           index: a.index,
           label: a.name,
           active: pref >= 0 ? a.index === pref : idx === 0,
@@ -902,6 +991,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
 
     setIframeLoading(true);
+    setHlsLevels([]);
     if (Hls.isSupported() && streamToPlay.includes('.m3u8')) {
       if (hlsRef.current) hlsRef.current.destroy();
       const hls = new Hls({
@@ -939,7 +1029,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           return false;
         };
 
-        const prefIdx = isDirectHlsActive && extractedDirect ? extractedDirect.preferredAudioIndex : -1;
+        const prefIdx = isDirectHlsActive && curExtracted ? curExtracted.preferredAudioIndex : -1;
 
         // 1. Try matching by embedded VenomPlayer track index in NAME (e.g. "ukr17" -> 17)
         if (prefIdx >= 0) {
@@ -977,9 +1067,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         const chosenIdx = resolveHlsAudioTrackIndex();
         if (chosenIdx >= 0 && hls.audioTracks && chosenIdx < hls.audioTracks.length) {
           hls.audioTrack = chosenIdx;
-          if (isDirectHlsActive && extractedDirect?.audioTracks?.length) {
+          if (isDirectHlsActive && curExtracted?.audioTracks?.length) {
             setIframeVoices(
-              extractedDirect.audioTracks.map((a) => {
+              curExtracted.audioTracks.map((a) => {
                 const hlsIdx = hls.audioTracks.findIndex((t: any) => {
                   const m = String(t?.name || '').match(/(\d+)$/);
                   return m && Number(m[1]) === a.index;
@@ -996,9 +1086,39 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         }
       };
 
+      const applyPrefHlsQuality = () => {
+        const levels = hls.levels || [];
+        if (levels.length === 0) return;
+        setHlsLevels(
+          levels.map((l, idx) => ({
+            index: idx,
+            height: l.height || 0,
+            bitrate: l.bitrate || 0,
+          }))
+        );
+        const qPref = preferredQualityRef.current;
+        if (qPref === 'auto') {
+          hls.currentLevel = -1;
+          return;
+        }
+        const targetH = qPref === '4K' ? 2160 : qPref === '1080p' ? 1080 : qPref === '720p' ? 720 : 480;
+        let bestLevel = -1;
+        let minDiff = Infinity;
+        levels.forEach((lvl, idx) => {
+          const h = lvl.height || 1080;
+          const diff = Math.abs(h - targetH);
+          if (diff < minDiff) {
+            minDiff = diff;
+            bestLevel = idx;
+          }
+        });
+        if (bestLevel >= 0) hls.currentLevel = bestLevel;
+      };
+
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         setIframeLoading(false);
         applyPrefAudio();
+        applyPrefHlsQuality();
         if (initialTime > 0) video.currentTime = initialTime;
         video.play().catch(() => setIsPlaying(false));
       });
@@ -1023,6 +1143,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
 
     return () => {
+      isCleanedUp = true;
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
@@ -1030,16 +1151,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
   }, [
     isNativeVideoMode,
-    isDirectHlsActive,
-    extractedDirect,
+    activeStreamUrl,
     activeServer?.id,
     activeServer?.mode,
-    activeServer?.url,
-    selectedQuality.url,
-    customStreamUrl,
     activeSeason,
     activeEpisode,
     language,
+    forceHtml5Fallback,
   ]);
 
   // Broadcast initial open action to connected devices in the ecosystem
@@ -1825,6 +1943,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   };
 
   const getCurrentQualityLabel = () => {
+    if (preferredQuality === 'auto') return '⚡ Авто';
     if (preferredQuality === '4K') return '💎 4K HDR';
     if (preferredQuality === '1080p') return '📺 1080p FHD';
     if (preferredQuality === '720p') return '⚡ 720p HD';
@@ -2621,6 +2740,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {[
                       {
+                        q: 'auto' as const,
+                        label: '⚡ Авто (Найкраща)',
+                        desc: 'Автоматичний підбір максимальної чіткості під мережу',
+                      },
+                      {
                         q: '4K' as const,
                         label: '💎 4K Ultra HD (2160p HDR)',
                         desc: 'Максимальна чіткість для Smart TV та проєкторів',
@@ -2649,26 +2773,34 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                           data-menu-initial-focus={isSelectedRes ? 'true' : undefined}
                           onClick={() => {
                             setPreferredQuality(res.q);
-                            sendIframeCommand('selectInternalQuality', { quality: res.q });
+                            storageService.saveSettings({ defaultQuality: res.q });
+                            window.AndroidCinemaBridge?.setPreferredQuality?.(res.q);
+                            sendIframeCommand('selectInternalQuality', {
+                              quality: res.q === 'auto' ? '1080p' : res.q,
+                            });
                             if (hlsRef.current && hlsRef.current.levels.length > 0) {
-                              const targetH =
-                                res.q === '4K'
-                                  ? 2160
-                                  : res.q === '1080p'
-                                    ? 1080
-                                    : res.q === '720p'
-                                      ? 720
-                                      : 480;
-                              let bestLevel = -1;
-                              let minDiff = Infinity;
-                              hlsRef.current.levels.forEach((lvl, idx) => {
-                                const diff = Math.abs((lvl.height || 1080) - targetH);
-                                if (diff < minDiff) {
-                                  minDiff = diff;
-                                  bestLevel = idx;
-                                }
-                              });
-                              hlsRef.current.currentLevel = bestLevel;
+                              if (res.q === 'auto') {
+                                hlsRef.current.currentLevel = -1;
+                              } else {
+                                const targetH =
+                                  res.q === '4K'
+                                    ? 2160
+                                    : res.q === '1080p'
+                                      ? 1080
+                                      : res.q === '720p'
+                                        ? 720
+                                        : 480;
+                                let bestLevel = -1;
+                                let minDiff = Infinity;
+                                hlsRef.current.levels.forEach((lvl, idx) => {
+                                  const diff = Math.abs((lvl.height || 1080) - targetH);
+                                  if (diff < minDiff) {
+                                    minDiff = diff;
+                                    bestLevel = idx;
+                                  }
+                                });
+                                hlsRef.current.currentLevel = bestLevel;
+                              }
                             }
                             showOsd(`💎 Якість: ${res.label}`);
                             setTimeout(() => setActiveMenu('none'), 180);
@@ -2690,6 +2822,59 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     })}
                   </div>
                 </div>
+
+                {/* Real HLS video levels detected in direct stream */}
+                {hlsLevels.length > 0 && (
+                  <div className="space-y-1.5 pt-2 border-t border-white/10">
+                    <p className="text-xs font-bold text-emerald-300 uppercase">
+                      Доступні потоки відео (HLS):
+                    </p>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPreferredQuality('auto');
+                          storageService.saveSettings({ defaultQuality: 'auto' });
+                          if (hlsRef.current) hlsRef.current.currentLevel = -1;
+                          showOsd('⚡ Автовибір якості HLS');
+                        }}
+                        tabIndex={0}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-bold border tv-btn-focus focus:outline-none ${
+                          preferredQuality === 'auto'
+                            ? 'bg-emerald-600 text-white border-emerald-400'
+                            : 'bg-white/10 hover:bg-emerald-600 text-white border-white/15'
+                        }`}
+                      >
+                        Авто
+                      </button>
+                      {hlsLevels.map((lvl) => (
+                        <button
+                          key={lvl.index}
+                          type="button"
+                          onClick={() => {
+                            if (hlsRef.current) hlsRef.current.currentLevel = lvl.index;
+                            const mapped: VideoQualityPref =
+                              lvl.height >= 2000
+                                ? '4K'
+                                : lvl.height >= 1000
+                                  ? '1080p'
+                                  : lvl.height >= 700
+                                    ? '720p'
+                                    : '480p';
+                            setPreferredQuality(mapped);
+                            storageService.saveSettings({ defaultQuality: mapped });
+                            showOsd(`📺 Потік: ${lvl.height || '?'}p`);
+                          }}
+                          tabIndex={0}
+                          className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-emerald-600 text-white text-xs font-bold border border-white/15 tv-btn-focus focus:outline-none"
+                        >
+                          {lvl.height ? `${lvl.height}p` : `Рівень ${lvl.index + 1}`}
+                          {lvl.bitrate ? ` (${(lvl.bitrate / 1000000).toFixed(1)} Мбіт/с)` : ''}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {/* Internal quality levels detected inside current player */}
                 {iframeQualities.length > 0 && (
