@@ -4,7 +4,7 @@ declare const __APP_VERSION__: string | undefined;
 declare const __APP_RELEASE_NOTES__: string | undefined;
 
 export const APP_VERSION =
-  typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__ ? __APP_VERSION__ : '3.7.7';
+  typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__ ? __APP_VERSION__ : '3.7.8';
 export const GITHUB_REPO = 'zod4ix/cinemavault-android';
 export const DEFAULT_APK_URL = `https://github.com/${GITHUB_REPO}/raw/main/CinemaVault-PRO-v${APP_VERSION}.apk`;
 export const DEFAULT_WIN_URL = `https://github.com/${GITHUB_REPO}/releases/download/v${APP_VERSION}/CinemaVault-PRO-v${APP_VERSION}-Windows.exe`;
@@ -140,10 +140,10 @@ export const updaterService = {
       (typeof __APP_RELEASE_NOTES__ !== 'undefined' && __APP_RELEASE_NOTES__) ||
       '• 🚀 ОФІЦІЙНИЙ РЕЛІЗ ' +
         APP_VERSION +
-        ': ІДЕАЛЬНЕ ВИЗНАЧЕННЯ ОЗВУЧКИ ТА ПОВНА ПІДТРИМКА МОВИ ДОДАТКУ (UK / EN / PL / ES / RU):\n' +
-        '• 🎙️ ТОЧНИЙ ВИБІР ДОРІЖКИ БЕЗ ПЛУТАНИНИ: виправлено автовибір української доріжки в HDRezka, HLS.js та нативному ExoPlayer (звірка мови й мітки треку замість сліпого індексу).\n' +
-        '• 🌐 СОРТУВАННЯ ПЛЕЄРІВ ПІД МОВУ ДОДАТКУ: сервери, стартовий плеєр, озвучка та торренти автоматично підлаштовуються під вибрану мову (Українська, English, Polski, Español, Русский).\n' +
-        '• 🇵🇱🇪🇸 НОВІ ПОЛЬСЬКІ ТА ІСПАНСЬКІ ДЖЕРЕЛА: чисті мовні фільтри, мультимовні плеєри VidSrc WTF, VidNest, VidFast PRO, MultiEmbed, VidRock та регіональні PL/ES торрент-трекери (BestTorrents, MejorTorrent, Cinecalidad, Knaben).';
+        ': ІДЕАЛЬНЕ КЕРУВАННЯ ДЛЯ ПРОЄКТОРІВ, SMART TV, СЕНСОРНИХ ЕКРАНІВ ТА WINDOWS:\n' +
+        '• 🎛️ ГНУЧКЕ НАЛАШТУВАННЯ ПРИСТРОЮ: вибір профілю (Пульт проєктора/ТВ, Указка, Сенсор, ПК), відкриття меню фільму та вибір двигуна плеєра.\n' +
+        '• 📺 ПЛАВНА НАВІГАЦІЯ ТА ВЕКТОРНІ ІКОНКИ: усунуто сіпання стартової сторінки при роботі з пультом, виправлено іконку «Екран» і додано повноцінне D-Pad меню у нативному ExoPlayer.\n' +
+        '• ⚡ ШВИДКЕ ЗАВАНТАЖЕННЯ І ОНОВЛЕНА WINDOWS-ЗБІРКА: прискорено гонку дзеркал HDRezka, додано збереження геометрії вікна, захист від вимкнення екрана та апаратне декодування.';
     let publishedAt = new Date().toISOString().slice(0, 10);
 
     try {

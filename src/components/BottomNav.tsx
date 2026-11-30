@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Home, Search, Film, Heart, Tv } from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext';
+import { isTvOrProjectorRemoteMode, subscribeDeviceProfile } from '../services/deviceProfile';
 
 interface BottomNavProps {
   selectedCategory: string;
@@ -27,6 +28,14 @@ export const BottomNav: React.FC<BottomNavProps> = ({
   onOpenSports,
 }) => {
   const { t } = useLanguage();
+  const [isTvMode, setIsTvMode] = useState<boolean>(() => isTvOrProjectorRemoteMode());
+
+  useEffect(() => {
+    setIsTvMode(isTvOrProjectorRemoteMode());
+    return subscribeDeviceProfile(() => setIsTvMode(isTvOrProjectorRemoteMode()));
+  }, []);
+
+  if (isTvMode) return null;
 
   return (
     <nav

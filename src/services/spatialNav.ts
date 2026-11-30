@@ -1,7 +1,9 @@
+import { markRuntimeDpadUsed } from './deviceProfile';
+
 /**
  * Smart 2D Geometric Spatial Navigation & Universal Mouse / Air Mouse / Projector Remote Engine
  * for Android TV D-Pad Remotes, Projector Mouse Mode, Air Mice, USB/Bluetooth Mice, Keyboards & Touchscreens.
- * Uses preventScroll + container-isolated scrolling so the viewport NEVER shifts sideways!
+ * Uses preventScroll + single-owner rAF container-isolated scrolling so the viewport NEVER shifts or twitches!
  */
 
 declare global {
@@ -98,9 +100,129 @@ function getNavRowGroup(el: HTMLElement): HTMLElement | null {
   return el.closest<HTMLElement>('[data-nav-row]') || getHorizontalScrollParent(el);
 }
 
+let activeVertScrollRaf = 0;
+let activeHorizScrollRaf = 0;
+let activeHorizTarget: HTMLElement | null = null;
+let prevHorizSnapValue = '';
+
+function cancelVertScrollAnim() {
+  if (activeVertScrollRaf) {
+    cancelAnimationFrame(activeVertScrollRaf);
+    activeVertScrollRaf = 0;
+  }
+}
+
+function cancelHorizScrollAnim() {
+  if (activeHorizScrollRaf) {
+    cancelAnimationFrame(activeHorizScrollRaf);
+    activeHorizScrollRaf = 0;
+  }
+  if (activeHorizTarget) {
+    activeHorizTarget.style.scrollSnapType = prevHorizSnapValue;
+    activeHorizTarget = null;
+    prevHorizSnapValue = '';
+  }
+}
+
+function animateWindowScrollTop(targetTop: number, durationMs = 170) {
+  cancelVertScrollAnim();
+  const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+  const clampedTarget = Math.max(0, Math.min(maxScroll, Math.round(targetTop)));
+  const startTop = window.scrollY;
+  const delta = clampedTarget - startTop;
+  if (Math.abs(delta) < 2) return;
+
+  const startTime = performance.now();
+  const step = (now: number) => {
+    const t = Math.min(1, (now - startTime) / durationMs);
+    const eased = 1 - Math.pow(1 - t, 3);
+    window.scrollTo({ top: Math.round(startTop + delta * eased), left: 0, behavior: 'auto' });
+    if (t < 1) {
+      activeVertScrollRaf = requestAnimationFrame(step);
+    } else {
+      activeVertScrollRaf = 0;
+    }
+  };
+  activeVertScrollRaf = requestAnimationFrame(step);
+}
+
+function animateContainerScrollTop(container: HTMLElement, targetTop: number, durationMs = 150) {
+  cancelVertScrollAnim();
+  const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+  const clampedTarget = Math.max(0, Math.min(maxScroll, Math.round(targetTop)));
+  const startTop = container.scrollTop;
+  const delta = clampedTarget - startTop;
+  if (Math.abs(delta) < 2) return;
+
+  const startTime = performance.now();
+  const step = (now: number) => {
+    const t = Math.min(1, (now - startTime) / durationMs);
+    const eased = 1 - Math.pow(1 - t, 3);
+    container.scrollTop = Math.round(startTop + delta * eased);
+    if (t < 1) {
+      activeVertScrollRaf = requestAnimationFrame(step);
+    } else {
+      activeVertScrollRaf = 0;
+    }
+  };
+  activeVertScrollRaf = requestAnimationFrame(step);
+}
+
+function animateHorizScrollLeft(container: HTMLElement, targetLeft: number, durationMs = 150) {
+  cancelHorizScrollAnim();
+  const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth);
+  const clampedTarget = Math.max(0, Math.min(maxScroll, Math.round(targetLeft)));
+  const startLeft = container.scrollLeft;
+  const delta = clampedTarget - startLeft;
+  if (Math.abs(delta) < 2) return;
+
+  activeHorizTarget = container;
+  prevHorizSnapValue = container.style.scrollSnapType;
+  container.style.scrollSnapType = 'none';
+
+  const startTime = performance.now();
+  const step = (now: number) => {
+    const t = Math.min(1, (now - startTime) / durationMs);
+    const eased = 1 - Math.pow(1 - t, 3);
+    container.scrollLeft = Math.round(startLeft + delta * eased);
+    if (t < 1) {
+      activeHorizScrollRaf = requestAnimationFrame(step);
+    } else {
+      if (activeHorizTarget === container) {
+        container.style.scrollSnapType = prevHorizSnapValue;
+        activeHorizTarget = null;
+        prevHorizSnapValue = '';
+      }
+      activeHorizScrollRaf = 0;
+    }
+  };
+  activeHorizScrollRaf = requestAnimationFrame(step);
+}
+
+function getSafeViewportMargins(): { top: number; bottom: number } {
+  let top = 104;
+  let bottom = 28;
+  try {
+    const header = document.querySelector('header');
+    if (header) {
+      const hr = header.getBoundingClientRect();
+      if (hr.height > 20 && hr.top <= 4 && hr.bottom > 40) {
+        top = Math.max(top, Math.ceil(hr.bottom) + 16);
+      }
+    }
+    const bottomNav = document.querySelector<HTMLElement>('nav[data-nav-row="bottom-nav"]');
+    if (bottomNav && bottomNav.offsetHeight > 0) {
+      bottom = Math.max(bottom, bottomNav.offsetHeight + 16);
+    }
+  } catch {
+    // keep defaults
+  }
+  return { top, bottom };
+}
+
 /**
  * Safely scroll an element into view inside its horizontal carousel or vertical scroll container
- * WITHOUT ever triggering horizontal scroll on window / documentElement / body.
+ * using single-owner cancelable rAF animation so rapid Up/Down remote presses NEVER jitter or bounce!
  */
 export function scrollElementIntoViewSafe(el: HTMLElement) {
   if (!el) return;
@@ -110,17 +232,16 @@ export function scrollElementIntoViewSafe(el: HTMLElement) {
   if (horizParent) {
     const parentRect = horizParent.getBoundingClientRect();
     const elRect = el.getBoundingClientRect();
-    const offsetLeft = elRect.left - parentRect.left + horizParent.scrollLeft;
-    const targetScrollLeft = offsetLeft - horizParent.clientWidth / 2 + elRect.width / 2;
-    horizParent.scrollTo({
-      left: Math.max(0, targetScrollLeft),
-      behavior: 'smooth',
-    });
+    const pad = 20;
+    if (elRect.left < parentRect.left + pad || elRect.right > parentRect.right - pad) {
+      const offsetLeft = elRect.left - parentRect.left + horizParent.scrollLeft;
+      const targetScrollLeft = offsetLeft - horizParent.clientWidth / 2 + elRect.width / 2;
+      animateHorizScrollLeft(horizParent, targetScrollLeft);
+    }
   }
 
   // 2. Vertical scroll: check if inside a vertical modal scroll container or main window
   const elRect = el.getBoundingClientRect();
-  const margin = 96;
   let vertContainer: HTMLElement | null = el.parentElement;
   while (
     vertContainer &&
@@ -143,24 +264,28 @@ export function scrollElementIntoViewSafe(el: HTMLElement) {
     vertContainer !== document.documentElement
   ) {
     const cRect = vertContainer.getBoundingClientRect();
-    if (elRect.top < cRect.top + 44) {
-      vertContainer.scrollBy({ top: elRect.top - cRect.top - 44, behavior: 'smooth' });
-    } else if (elRect.bottom > cRect.bottom - 44) {
-      vertContainer.scrollBy({ top: elRect.bottom - cRect.bottom + 44, behavior: 'smooth' });
+    const pad = 36;
+    if (elRect.top < cRect.top + pad) {
+      const target = vertContainer.scrollTop + (elRect.top - cRect.top - pad);
+      animateContainerScrollTop(vertContainer, target);
+    } else if (elRect.bottom > cRect.bottom - pad) {
+      const target = vertContainer.scrollTop + (elRect.bottom - cRect.bottom + pad);
+      animateContainerScrollTop(vertContainer, target);
     }
   } else {
-    if (elRect.top < margin) {
-      window.scrollTo({
-        top: Math.max(0, window.scrollY + elRect.top - margin),
-        left: 0,
-        behavior: 'smooth',
-      });
-    } else if (elRect.bottom > window.innerHeight - margin) {
-      window.scrollTo({
-        top: window.scrollY + (elRect.bottom - (window.innerHeight - margin)),
-        left: 0,
-        behavior: 'smooth',
-      });
+    const { top: topMargin, bottom: bottomMargin } = getSafeViewportMargins();
+    const safeBottom = window.innerHeight - bottomMargin;
+    const availH = Math.max(120, safeBottom - topMargin);
+
+    if (elRect.height >= availH) {
+      // Tall element: align top cleanly with sticky header clearance
+      if (Math.abs(elRect.top - topMargin) > 12) {
+        animateWindowScrollTop(window.scrollY + (elRect.top - topMargin));
+      }
+    } else if (elRect.top < topMargin) {
+      animateWindowScrollTop(window.scrollY + (elRect.top - topMargin - 12));
+    } else if (elRect.bottom > safeBottom) {
+      animateWindowScrollTop(window.scrollY + (elRect.bottom - safeBottom + 12));
     }
   }
 }
@@ -176,8 +301,16 @@ function getActiveScopeRoot(): ParentNode {
   return document;
 }
 
+function isDpadCandidate(el: HTMLElement): boolean {
+  if (!isElementVisible(el)) return false;
+  if (el.getAttribute('data-dpad-skip') === 'true') return false;
+  if (el.closest('[data-dpad-skip="true"]')) return false;
+  return true;
+}
+
 export function initSpatialNavigation(): () => void {
-  let lastDpadTime = 0;
+  let lastVertDpadTime = 0;
+  let lastHorizDpadTime = 0;
   let lastNativeClickTime = 0;
   let lastClickedElement: HTMLElement | null = null;
 
@@ -222,6 +355,8 @@ export function initSpatialNavigation(): () => void {
       return false;
     }
 
+    markRuntimeDpadUsed(true);
+
     // Wake up any auto-hiding player controls whenever D-Pad is pressed
     window.dispatchEvent(new CustomEvent('cinema-dpad-activity', { detail: { key } }));
 
@@ -231,15 +366,19 @@ export function initSpatialNavigation(): () => void {
     }
 
     const now = Date.now();
-    if (now - lastDpadTime < 28) {
-      return true;
+    const isVert = key === 'ArrowUp' || key === 'ArrowDown';
+    if (isVert) {
+      if (now - lastVertDpadTime < 85) return true;
+      lastVertDpadTime = now;
+    } else {
+      if (now - lastHorizDpadTime < 60) return true;
+      lastHorizDpadTime = now;
     }
-    lastDpadTime = now;
 
     const scopeRoot = getActiveScopeRoot();
     const candidates = Array.from(
       scopeRoot.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
-    ).filter(isElementVisible);
+    ).filter(isDpadCandidate);
 
     if (candidates.length === 0) return false;
 
@@ -599,7 +738,7 @@ export function initSpatialNavigation(): () => void {
     ) {
       const candidates = Array.from(
         scopeRoot.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
-      ).filter(isElementVisible);
+      ).filter(isDpadCandidate);
       if (candidates.length > 0) {
         triggerElementAction(candidates[0]);
         return true;
@@ -860,16 +999,30 @@ export function initSpatialNavigation(): () => void {
     }
   };
 
+  const handleUserScrollInterrupt = (e: Event) => {
+    cancelVertScrollAnim();
+    cancelHorizScrollAnim();
+    if (e.type === 'pointerdown' && (e as PointerEvent).pointerType === 'touch') {
+      markRuntimeDpadUsed(false);
+    }
+  };
+
   window.addEventListener('click', handleGlobalClickCapture, true);
   window.addEventListener('focusin', handleGlobalFocusIn, true);
   window.addEventListener('keydown', handleKeyDown);
   window.addEventListener('pointermove', handlePointerMove, { passive: true });
+  window.addEventListener('pointerdown', handleUserScrollInterrupt, { passive: true });
+  window.addEventListener('wheel', handleUserScrollInterrupt, { passive: true });
 
   return () => {
+    cancelVertScrollAnim();
+    cancelHorizScrollAnim();
     window.removeEventListener('click', handleGlobalClickCapture, true);
     window.removeEventListener('focusin', handleGlobalFocusIn, true);
     window.removeEventListener('keydown', handleKeyDown);
     window.removeEventListener('pointermove', handlePointerMove);
+    window.removeEventListener('pointerdown', handleUserScrollInterrupt);
+    window.removeEventListener('wheel', handleUserScrollInterrupt);
     delete window.__cinemaHandleDpad;
     delete window.__cinemaHandleDpadEnter;
     delete window.__cinemaOnMouseHover;

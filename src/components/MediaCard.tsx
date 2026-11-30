@@ -5,6 +5,7 @@ import { createPosterFallback } from '../services/tmdb';
 import { formatRating } from '../services/rating';
 import { userRatingService } from '../services/userRatingService';
 import { useLanguage } from '../i18n/LanguageContext';
+import { shouldCardDirectPlay } from '../services/deviceProfile';
 
 interface MediaCardProps {
   media: MediaItem;
@@ -34,17 +35,25 @@ export const MediaCard: React.FC<MediaCardProps> = ({
   const primaryGenre = media.genres && media.genres.length > 0 ? tg(media.genres[0]) : t('genreFilm');
   const communityStats = userRatingService.getRatingStats(media);
 
+  const handleCardActivate = () => {
+    if (shouldCardDirectPlay()) {
+      onPlay(media);
+    } else {
+      onClick(media);
+    }
+  };
+
   return (
     <div
       tabIndex={0}
       role="button"
       aria-label={`${displayTitle} (${media.year})`}
-      className="group relative flex flex-col cursor-pointer select-none tv-card-focus rounded-2xl focus:outline-none transition-all duration-300 w-full min-w-0"
-      onClick={() => onClick(media)}
+      className="group relative flex flex-col cursor-pointer select-none tv-card-focus rounded-2xl focus:outline-none transition-transform duration-150 w-full min-w-0"
+      onClick={handleCardActivate}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          onClick(media);
+          handleCardActivate();
         }
       }}
     >
@@ -79,6 +88,7 @@ export const MediaCard: React.FC<MediaCardProps> = ({
 
           <button
             tabIndex={0}
+            data-dpad-skip="true"
             onClick={(e) => {
               e.stopPropagation();
               onToggleFavorite(media);
@@ -132,6 +142,7 @@ export const MediaCard: React.FC<MediaCardProps> = ({
             )}
             <button
               tabIndex={0}
+              data-dpad-skip="true"
               onClick={(e) => {
                 e.stopPropagation();
                 onPlay(media);

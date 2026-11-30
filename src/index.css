@@ -149,6 +149,25 @@ button, [role="button"], a, select {
 /* High-contrast focus outline for DPAD remote, Mouse Hover & keyboard navigation
    Applies to both :focus and :focus-visible so programmatic focus via Android WebView
    bridge ALWAYS lights up buttons, inputs, textareas and cards on Projectors and Smart TVs! */
+[data-tv-focus="large"] button:focus,
+[data-tv-focus="large"] button:focus-visible,
+[data-tv-focus="large"] [role="button"]:focus,
+[data-tv-focus="large"] [role="button"]:focus-visible,
+[data-tv-focus="large"] [tabindex="0"]:focus,
+[data-tv-focus="large"] [tabindex="0"]:focus-visible,
+[data-tv-focus="large"] input:focus,
+[data-tv-focus="large"] input:focus-visible,
+[data-tv-focus="large"] textarea:focus,
+[data-tv-focus="large"] textarea:focus-visible,
+[data-tv-focus="large"] a:focus,
+[data-tv-focus="large"] a:focus-visible,
+[data-tv-focus="large"] select:focus,
+[data-tv-focus="large"] select:focus-visible,
+[data-tv-focus="large"] [data-cinema-focused="true"] {
+  outline: none !important;
+  box-shadow: 0 0 0 3px #ef4444, 0 0 0 6px rgba(255, 255, 255, 0.28) !important;
+}
+
 button:focus,
 button:focus-visible,
 [role="button"]:focus,
@@ -169,12 +188,12 @@ select:focus-visible,
   transition: transform 0.12s ease-out !important;
 }
 
-/* TV Card / Item focus & hover pop */
+/* TV Card / Item focus & hover pop (scale only, no vertical jump that clips/jitters rows) */
 .tv-card-focus:focus,
 .tv-card-focus:focus-visible,
 .tv-card-focus:hover,
 .tv-card-focus[data-cinema-focused="true"] {
-  transform: scale(1.04) translateY(-3px) !important;
+  transform: scale(1.03) !important;
   z-index: 30 !important;
 }
 
@@ -183,7 +202,7 @@ select:focus-visible,
 .tv-btn-focus:focus-visible,
 .tv-btn-focus:hover,
 .tv-btn-focus[data-cinema-focused="true"] {
-  transform: scale(1.05) !important;
+  transform: scale(1.04) !important;
   z-index: 30 !important;
 }
 
@@ -201,9 +220,5 @@ select:focus-visible,
   }
 }
 
-/* Low-end GPU & TV Chipset rendering optimization:
-   Skip layout passes for offscreen rows & cards to maintain solid 60 FPS without wasting GPU VRAM */
-[data-nav-row="media-row"] {
-  content-visibility: auto;
-  contain-intrinsic-size: 260px;
-}
+/* NOTE: Avoid content-visibility: auto on variable-height media rows so D-Pad vertical scrolling
+   never triggers mid-scroll layout shifts or start-page twitching on projectors & Smart TVs. */

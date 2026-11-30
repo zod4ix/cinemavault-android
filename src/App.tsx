@@ -49,6 +49,12 @@ import {
 import { selfHealService, SelfHealingBoundary } from './services/selfHeal';
 import { initSpatialNavigation } from './services/spatialNav';
 import { reportDeviceTelemetry } from './services/telemetry';
+import { DeviceSettingsModal } from './components/DeviceSettingsModal';
+import {
+  syncDocumentProfileAttributes,
+  isTvOrProjectorRemoteMode,
+  shouldCardDirectPlay,
+} from './services/deviceProfile';
 
 declare global {
   interface Window {
@@ -82,6 +88,7 @@ const MainAppContent: React.FC = () => {
   const [isDonateOpen, setIsDonateOpen] = useState<boolean>(false);
   const [isAuthOpen, setIsAuthOpen] = useState<boolean>(false);
   const [isUpdateOpen, setIsUpdateOpen] = useState<boolean>(false);
+  const [isDeviceSettingsOpen, setIsDeviceSettingsOpen] = useState<boolean>(false);
   const [friendRecommendation, setFriendRecommendation] = useState<{
     senderId: string;
     senderName: string;
@@ -118,9 +125,10 @@ const MainAppContent: React.FC = () => {
   const infiniteSentinelRef = useRef<HTMLDivElement>(null);
   const hasAutoPromptedUpdateRef = useRef<boolean>(false);
 
-  // Initialize Self-Healing Guards, Telemetry Heartbeat, Strict Horizontal Viewport Lock & Smart 2D Spatial Navigation
+  // Initialize Self-Healing Guards, Telemetry Heartbeat, Device Profile, Strict Horizontal Viewport Lock & Smart 2D Spatial Navigation
   useEffect(() => {
     selfHealService.initGlobalGuards();
+    syncDocumentProfileAttributes();
     reportDeviceTelemetry();
     const cleanupSpatial = initSpatialNavigation();
     const preventHorizontalDrift = () => {
@@ -178,6 +186,10 @@ const MainAppContent: React.FC = () => {
         setActivePlayback(null);
         return true;
       }
+      if (isDeviceSettingsOpen) {
+        setIsDeviceSettingsOpen(false);
+        return true;
+      }
       if (selectedMedia) {
         setSelectedMedia(null);
         return true;
@@ -217,6 +229,7 @@ const MainAppContent: React.FC = () => {
     };
   }, [
     activePlayback,
+    isDeviceSettingsOpen,
     selectedMedia,
     isUpdateOpen,
     isDonateOpen,
@@ -477,6 +490,7 @@ const MainAppContent: React.FC = () => {
   };
 
   const handlePlayMedia = (media: MediaItem, episode?: Episode) => {
+    setSelectedMedia(media);
     const syncSources = rezkaService.buildSourcesSync(
       media,
       episode?.seasonNumber,
@@ -496,6 +510,10 @@ const MainAppContent: React.FC = () => {
   const handleResumePlayback = (prog: PlaybackProgress) => {
     const media = tmdbService.getItemById(prog.mediaId) || prog.mediaSnapshot;
     if (media) {
+      setSelectedMedia(media);
+      if (isTvOrProjectorRemoteMode() && !shouldCardDirectPlay()) {
+        return;
+      }
       const syncSources = rezkaService.buildSourcesSync(
         media,
         prog.seasonNumber,
@@ -663,6 +681,7 @@ const MainAppContent: React.FC = () => {
         }}
         onOpenUpdate={() => setIsUpdateOpen(true)}
         hasAppUpdate={Boolean(updateInfo?.hasUpdate)}
+        onOpenDeviceSettings={() => setIsDeviceSettingsOpen(true)}
         focusTrigger={searchFocusTrigger}
       />
 
@@ -1107,11 +1126,14 @@ const MainAppContent: React.FC = () => {
 
       {/* Modals & Fullscreen Player */}
       <MediaModal
-        media={activePlayback ? null : selectedMedia}
+        media={selectedMedia}
+        isSuspended={Boolean(activePlayback)}
         onClose={() => setSelectedMedia(null)}
         onSelectMedia={(item) => setSelectedMedia(item)}
         favorites={favorites}
+        onOpenDeviceSettings={() => setIsDeviceSettingsOpen(true)}
         onPlayOnline={(media, src, ep, q) => {
+          setSelectedMedia(media);
           setActivePlayback({
             media,
             source: src,
@@ -1274,6 +1296,12 @@ const MainAppContent: React.FC = () => {
         updateInfo={updateInfo}
         onRefreshCheck={runUpdateCheck}
         onRegenerateApp={refreshCatalogAndUserData}
+      />
+
+      {/* Device / Remote / Projector Profile Settings Modal */}
+      <DeviceSettingsModal
+        isOpen={isDeviceSettingsOpen}
+        onClose={() => setIsDeviceSettingsOpen(false)}
       />
     </div>
   );

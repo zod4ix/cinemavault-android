@@ -12,6 +12,7 @@ import {
   Cloud,
   Tv,
   ShieldCheck,
+  Sliders,
 } from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext';
 import { LANGUAGES, SupportedLanguage } from '../i18n/translations';
@@ -40,6 +41,7 @@ interface HeaderProps {
   onOpenSports?: () => void;
   onOpenUpdate?: () => void;
   hasAppUpdate?: boolean;
+  onOpenDeviceSettings?: () => void;
 }
 
 const COMMIT_DELAY_MS = 260;
@@ -64,6 +66,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenSports,
   onOpenUpdate,
   hasAppUpdate = false,
+  onOpenDeviceSettings,
 }) => {
   const { language, setLanguage, t, tg, title } = useLanguage();
   const [showLangMenu, setShowLangMenu] = useState<boolean>(false);
@@ -443,6 +446,19 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             )}
 
+            {/* Device & Remote / Projector Control Profile Button */}
+            {onOpenDeviceSettings && (
+              <button
+                onClick={onOpenDeviceSettings}
+                tabIndex={0}
+                className="relative p-1.5 sm:p-2.5 rounded-xl border border-white/10 bg-white/5 hover:bg-white/10 text-cyan-400 hover:text-cyan-300 transition-all flex items-center justify-center shrink-0 tv-btn-focus focus:outline-none"
+                title="Режим пристрою (Проєктор / Smart TV / Пульт / Сенсор / ПК)"
+                aria-label="Налаштування пристрою та пульта"
+              >
+                <Sliders className="w-4 h-4 sm:w-5 sm:h-5" />
+              </button>
+            )}
+
             {/* Cloud Sync & User Profile Button */}
             {onOpenAuth && (
               <button
@@ -550,6 +566,7 @@ export const Header: React.FC<HeaderProps> = ({
         >
           <button
             type="button"
+            data-dpad-skip="true"
             onClick={() => scrollCategories('left')}
             tabIndex={0}
             aria-label="Попередні категорії"
@@ -565,7 +582,7 @@ export const Header: React.FC<HeaderProps> = ({
                 catRowRef.current.scrollLeft += e.deltaY;
               }
             }}
-            className="flex-1 min-w-0 flex items-center gap-1.5 sm:gap-2 overflow-x-auto scrollbar-none snap-x snap-mandatory scroll-smooth text-xs px-0.5"
+            className="flex-1 min-w-0 flex items-center gap-1.5 sm:gap-2 overflow-x-auto scrollbar-none text-xs px-0.5"
           >
             {categories.map((cat) => {
               const isActive = cat.isSport
@@ -587,7 +604,7 @@ export const Header: React.FC<HeaderProps> = ({
                       onSelectCategory(cat.id);
                     }
                   }}
-                  className={`px-3 py-1.5 rounded-full font-bold whitespace-nowrap transition-all shrink-0 snap-start tv-btn-focus focus:outline-none ${
+                  className={`px-3 py-1.5 rounded-full font-bold whitespace-nowrap transition-all shrink-0 tv-btn-focus focus:outline-none ${
                     isActive
                       ? cat.isSport
                         ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-md shadow-emerald-600/30'
@@ -605,6 +622,7 @@ export const Header: React.FC<HeaderProps> = ({
 
           <button
             type="button"
+            data-dpad-skip="true"
             onClick={() => scrollCategories('right')}
             tabIndex={0}
             aria-label="Наступні категорії"

@@ -21,7 +21,7 @@ export const WatchHistory: React.FC<WatchHistoryProps> = ({ history, onPlayItem 
         </span>
       </div>
 
-      <div className="flex items-start gap-3 sm:gap-4 overflow-x-auto scrollbar-none snap-x snap-mandatory pb-2">
+      <div className="flex items-start gap-3 sm:gap-4 overflow-x-auto scrollbar-none py-2">
         {history.map((item) => {
           const percent = Math.min(100, Math.round((item.currentTime / item.duration) * 100));
           return (

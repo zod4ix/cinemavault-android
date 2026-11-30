@@ -45,16 +45,19 @@ import { authSyncService } from '../services/authSync';
 import { torrentService, matchesTorrentFilter } from '../services/torrent';
 import {
   extractDirectStreamFromEmbedUrl,
+  extractDirectStreamByImdb,
   getCachedExtractedStream,
   isRezkaDirectMirrorUrl,
   ExtractedStreamResult,
 } from '../services/streamExtractor';
 import { useLanguage } from '../i18n/LanguageContext';
+import { shouldUseNativeExoPlayer, isTvOrProjectorRemoteMode } from '../services/deviceProfile';
 
 declare global {
   interface Window {
     AndroidCinemaBridge?: {
       setPlayerFullscreen: (fullscreen: boolean) => void;
+      setPlaybackActive?: (active: boolean) => void;
       simulateScreenTap?: (normX: number, normY: number) => void;
       openExternalUrl?: (url: string) => void;
       isNativePlayerSupported?: () => boolean;
@@ -650,14 +653,34 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setExtractedDirect(null);
     setIsExtractingDirect(true);
 
-    extractDirectStreamFromEmbedUrl(activeServer.url, activeSeason, activeEpisode, 2200, language)
-      .then((res) => {
+    extractDirectStreamFromEmbedUrl(activeServer.url, activeSeason, activeEpisode, 1800, language)
+      .then(async (res) => {
         if (cancelled) return;
-        setExtractedDirect(res);
+        if (res) {
+          setExtractedDirect(res);
+          setIsExtractingDirect(false);
+          return;
+        }
+        // Fast race across remaining HDRezka mirrors by IMDb before falling back to web embed
+        if (media.imdbId) {
+          const raced = await extractDirectStreamByImdb(
+            media.imdbId,
+            activeSeason,
+            activeEpisode,
+            isSeries,
+            language
+          ).catch(() => null);
+          if (cancelled) return;
+          if (raced) {
+            setExtractedDirect(raced);
+            setIsExtractingDirect(false);
+            return;
+          }
+        }
+        setExtractedDirect(null);
         setIsExtractingDirect(false);
-        if (!res && !userExplicitlySelectedServerRef.current) {
-          // If this mirror was blocked/dead, check health and switch if needed
-          probeServer(activeServer.url, 1800).then((h) => {
+        if (!userExplicitlySelectedServerRef.current) {
+          probeServer(activeServer.url, 1500).then((h) => {
             if (!cancelled && h === 'dead') {
               failedServerIdsRef.current.add(activeServer.id);
               switchToNextWorkingServerRef.current(
@@ -687,10 +710,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => clearTimeout(timer);
   }, [iframeLoading, effectiveEmbedUrl]);
 
-  // Ensure landscape lock is released when closing player
+  // Ensure landscape lock & desktop power-save blocker are released when closing player
   useEffect(() => {
+    try {
+      window.AndroidCinemaBridge?.setPlaybackActive?.(true);
+    } catch {
+      // Ignore
+    }
     return () => {
       try {
+        window.AndroidCinemaBridge?.setPlaybackActive?.(false);
         window.AndroidCinemaBridge?.setPlayerFullscreen(false);
       } catch {
         // Ignore on desktop browser
@@ -799,7 +828,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     } catch {
       // Ignore
     }
-    showOsd(next ? '🗖 ' + (t('enterFullscreen') || 'Повний екран') : '🗗 ' + (t('exitFullscreen') || 'Звичайний екран'));
+    showOsd(next ? (t('enterFullscreen') || 'Повний екран') : (t('exitFullscreen') || 'Звичайний екран'));
   };
 
   // Initialize Hardware ExoPlayer (Android TV/Mobile/Projector) OR Fast-Startup HLS.js (<video>) for native & extracted direct streams
@@ -829,6 +858,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     // 1. Android TV / Projector / Mobile: Use Hardware-Accelerated Native Media3 ExoPlayer Overlay
     const canUseNativeOverlay =
       !forceHtml5Fallback &&
+      shouldUseNativeExoPlayer() &&
       Boolean(window.AndroidCinemaBridge?.isNativePlayerSupported?.()) &&
       Boolean(
         window.AndroidCinemaBridge?.playNativeStreamWithOptions ||
@@ -997,6 +1027,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
+        abrEwmaDefaultEstimate: 5000000,
         maxBufferLength: 30,
         maxMaxBufferLength: 60,
         maxBufferSize: 30 * 1000 * 1000,
@@ -1005,9 +1036,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         highBufferWatchdogPeriod: 1,
         nudgeOffset: 0.1,
         nudgeMaxRetry: 3,
-        manifestLoadingTimeOut: 7000,
-        levelLoadingTimeOut: 7000,
-        fragLoadingTimeOut: 12000,
+        manifestLoadingTimeOut: 5500,
+        levelLoadingTimeOut: 5500,
+        fragLoadingTimeOut: 10000,
       });
       hlsRef.current = hls;
       hls.loadSource(streamToPlay);
@@ -1720,8 +1751,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         setActiveMenu('none');
         return true;
       }
-      // 3. If controls are showing, hide controls immediately!
-      if (showControls) {
+      // 3. If controls are showing on TV/Remote mode, hide controls cleanly; on Touch/Desktop exit fullscreen/player
+      if (showControls && isTvOrProjectorRemoteMode()) {
         setShowControls(false);
         return true;
       }
@@ -1735,10 +1766,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         if (window.AndroidCinemaBridge?.setPlayerFullscreen) {
           window.AndroidCinemaBridge.setPlayerFullscreen(false);
         }
-        showOsd('🗗 Вихід з повного екрану');
+        showOsd('Вихід з повного екрану');
         return true;
       }
-      // 5. In standard player view: exit player back to movie page!
+      // 5. Return to movie menu (MediaModal)
       onClose();
       return true;
     };
@@ -1784,7 +1815,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           setActiveMenu('none');
           return;
         }
-        if (showControls) {
+        if (showControls && isTvOrProjectorRemoteMode()) {
           setShowControls(false);
           return;
         }
@@ -1797,7 +1828,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           if (window.AndroidCinemaBridge?.setPlayerFullscreen) {
             window.AndroidCinemaBridge.setPlayerFullscreen(false);
           }
-          showOsd('🗗 Вихід з повного екрану');
+          showOsd('Вихід з повного екрану');
           return;
         }
         onClose();
@@ -1856,7 +1887,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         case 'F':
           e.preventDefault();
           toggleAndroidLandscape();
-          showOsd(isFullscreen ? '🗗 Звичайний екран' : '🗖 Повний екран');
           break;
       }
     };
@@ -1997,18 +2027,19 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             data-nav-row="player-top"
             className="flex items-center justify-between gap-2 w-full min-w-0"
           >
-            {/* Left: Back Button + Compact Title */}
+            {/* Left: Back to Movie Menu Button + Compact Title */}
             <div className="flex items-center gap-2 min-w-0 shrink">
               <button
                 ref={backBtnRef}
                 type="button"
                 onClick={onClose}
                 tabIndex={0}
-                className="p-2 sm:p-2.5 rounded-xl bg-white/10 hover:bg-red-600 text-white transition-all active:scale-95 shrink-0 tv-btn-focus focus:outline-none border border-white/10"
+                className="px-2.5 py-2 sm:py-2 rounded-xl bg-white/10 hover:bg-red-600 text-white transition-all active:scale-95 shrink-0 tv-btn-focus focus:outline-none border border-white/10 flex items-center gap-1.5 text-xs font-extrabold"
                 aria-label={t('closePlayer')}
-                title="Закрити плеєр (ESC / Назад)"
+                title="Повернутися в меню фільму (ESC / Назад)"
               >
-                <ArrowLeft className="w-4 h-4 sm:w-5 sm:h-5" />
+                <ArrowLeft className="w-4 h-4 sm:w-4 sm:h-4 shrink-0" />
+                <span className="hidden sm:inline">Меню</span>
               </button>
               <div className="min-w-0 hidden xs:block sm:block max-w-[130px] sm:max-w-[220px] lg:max-w-[320px]">
                 <h2 className="text-white font-bold text-xs sm:text-sm truncate">{title}</h2>
@@ -2218,6 +2249,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
             <button
               type="button"
+              data-dpad-skip="true"
               onClick={() => scrollServersRow('left')}
               tabIndex={0}
               className="p-1 rounded-lg bg-white/5 hover:bg-red-600 text-slate-300 hover:text-white shrink-0 transition-colors tv-btn-focus focus:outline-none border border-white/10"
@@ -2233,7 +2265,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   serversRowRef.current.scrollLeft += e.deltaY;
                 }
               }}
-              className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto scrollbar-none scroll-smooth py-0.5 px-0.5"
+              className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto scrollbar-none py-0.5 px-0.5"
             >
               {availableServers
                 .filter((srv, idx) => {
@@ -2307,6 +2339,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
             <button
               type="button"
+              data-dpad-skip="true"
               onClick={() => scrollServersRow('right')}
               tabIndex={0}
               className="p-1 rounded-lg bg-white/5 hover:bg-red-600 text-slate-300 hover:text-white shrink-0 transition-colors tv-btn-focus focus:outline-none border border-white/10"

@@ -68,6 +68,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
 
         <button
           type="button"
+          data-dpad-skip="true"
           onClick={() => scrollRow(genreRowRef, 'left')}
           tabIndex={0}
           aria-label="Попередні жанри"
@@ -83,7 +84,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
               genreRowRef.current.scrollLeft += e.deltaY;
             }
           }}
-          className="flex-1 min-w-0 flex items-center gap-1.5 sm:gap-2 overflow-x-auto scrollbar-none snap-x snap-mandatory scroll-smooth py-0.5"
+          className="flex-1 min-w-0 flex items-center gap-1.5 sm:gap-2 overflow-x-auto scrollbar-none py-0.5"
         >
           <button
             onClick={(e) => {
@@ -91,7 +92,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
               onChange({ genre: 'all' });
             }}
             tabIndex={0}
-            className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 snap-start transition-all tv-btn-focus focus:outline-none ${
+            className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-all tv-btn-focus focus:outline-none ${
               filter.genre === 'all'
                 ? 'bg-red-600 text-white shadow-md shadow-red-600/30'
                 : 'bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
@@ -110,7 +111,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
                   onChange({ genre: canonicalGenre });
                 }}
                 tabIndex={0}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 snap-start transition-all tv-btn-focus focus:outline-none ${
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-all tv-btn-focus focus:outline-none ${
                   active
                     ? 'bg-red-600 text-white shadow-md shadow-red-600/30'
                     : 'bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
@@ -124,6 +125,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
 
         <button
           type="button"
+          data-dpad-skip="true"
           onClick={() => scrollRow(genreRowRef, 'right')}
           tabIndex={0}
           aria-label="Наступні жанри"
@@ -141,7 +143,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
         {/* Year Pills Carousel */}
         <div
           ref={yearRowRef}
-          className="flex items-center gap-1.5 overflow-x-auto scrollbar-none snap-x snap-mandatory scroll-smooth w-full sm:w-auto min-w-0 py-0.5"
+          className="flex items-center gap-1.5 overflow-x-auto scrollbar-none w-full sm:w-auto min-w-0 py-0.5"
         >
           <Calendar className="w-3.5 h-3.5 text-amber-400 shrink-0 mr-0.5" />
           {YEARS.map((y) => {
@@ -217,7 +219,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({
         <div
           ref={tagsRowRef}
           data-nav-row="filter-quick-tags"
-          className="flex items-center gap-1.5 overflow-x-auto scrollbar-none snap-x snap-mandatory scroll-smooth pt-1 w-full min-w-0"
+          className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pt-1 w-full min-w-0"
         >
           <span className="text-[11px] text-amber-400/90 font-semibold flex items-center gap-1 shrink-0 mr-1">
             <Sparkles className="w-3 h-3" /> {t('quickSearch')}

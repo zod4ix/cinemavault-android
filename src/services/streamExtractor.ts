@@ -25,7 +25,7 @@ export interface ExtractedStreamResult {
 }
 
 const MOBILE_UA =
-  'Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
+  'Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36';
 
 const UKR_VOICE_REGEX =
   /(укр|ukr|\bua\b|uateam|1\+1|2\+2|новий|ictv|стб|тет|суспільн|цікава|незламн|postmodern|le\s?doyen|tak\s?treba|dniprofilm|дніпро|толока|hurtom|гуртом|кінопаб|bambooua|fanvox|незупиняй|бабай|melodic|gwean|двохголос.*укр|дубл.*укр|багатоголос.*укр|озвуч.*укр)/i;
@@ -77,8 +77,11 @@ export function withLanguagePreference(
 }
 
 const CACHE_TTL_MS = 20 * 60 * 1000;
+const DEAD_MIRROR_TTL_MS = 4 * 60 * 1000;
 const streamCache = new Map<string, { data: ExtractedStreamResult; at: number }>();
 const inflightRequests = new Map<string, Promise<ExtractedStreamResult | null>>();
+const deadMirrorHosts = new Map<string, number>();
+let fastestMirrorHost: string | null = null;
 
 const STRMFREE_CACHE_TTL_MS = 45 * 1000;
 const strmFreeCache = new Map<
@@ -436,9 +439,22 @@ export async function extractDirectStreamFromEmbedUrl(
   if (pending) return withLanguagePreference(await pending, appLanguage);
 
   const task = (async () => {
+    const deadAt = deadMirrorHosts.get(host);
+    if (deadAt && Date.now() - deadAt < DEAD_MIRROR_TTL_MS) {
+      return null;
+    }
     const res = await fetchHtmlOrJson(embedUrl, timeoutMs);
+    if (res.status === 0 || res.status >= 500) {
+      deadMirrorHosts.set(host, Date.now());
+      return null;
+    }
     if (res.status < 200 || res.status >= 400 || !res.text) return null;
-    return parseVenomPlayerHtml(res.text, host, keyPart, season, episode);
+    const parsed = parseVenomPlayerHtml(res.text, host, keyPart, season, episode);
+    if (parsed) {
+      fastestMirrorHost = host;
+      deadMirrorHosts.delete(host);
+    }
+    return parsed;
   })();
 
   inflightRequests.set(cacheKey, task);
@@ -476,7 +492,8 @@ function raceFirstNonNull<T>(tasks: Array<Promise<T | null>>): Promise<T | null>
 
 /**
  * Extracts direct .m3u8 from any available HDRezka mirror by IMDb ID.
- * Tries primary mirror first, then races backups if primary fails.
+ * Uses staggered hedged racing: starts the fastest/primary mirror immediately and
+ * hedges across backup mirrors after 550ms if primary hasn't responded yet.
  */
 export async function extractDirectStreamByImdb(
   imdbId: string,
@@ -499,22 +516,43 @@ export async function extractDirectStreamByImdb(
       ? `https://${host}/embed/imdb/${imdbId}?season=${season}&episode=${episode}`
       : `https://${host}/embed/imdb/${imdbId}`;
 
-  // Try #1 embess.ws first (fastest primary mirror)
-  const primary = await extractDirectStreamFromEmbedUrl(
-    buildUrl(REZKA_MIRROR_HOSTS[0]),
+  const now = Date.now();
+  const orderedHosts = [...REZKA_MIRROR_HOSTS].sort((a, b) => {
+    if (a === fastestMirrorHost) return -1;
+    if (b === fastestMirrorHost) return 1;
+    return 0;
+  });
+  const aliveHosts = orderedHosts.filter((h) => {
+    const t = deadMirrorHosts.get(h);
+    return !t || now - t >= DEAD_MIRROR_TTL_MS;
+  });
+  const targets = aliveHosts.length > 0 ? aliveHosts : orderedHosts;
+
+  const primaryPromise = extractDirectStreamFromEmbedUrl(
+    buildUrl(targets[0]),
     season,
     episode,
-    2200,
+    1800,
     appLanguage
   );
-  if (primary) return primary;
+  if (targets.length === 1) return primaryPromise;
 
-  // Otherwise race remaining 3 mirrors and take the first valid stream
-  return raceFirstNonNull(
-    REZKA_MIRROR_HOSTS.slice(1).map((h) =>
-      extractDirectStreamFromEmbedUrl(buildUrl(h), season, episode, 2400, appLanguage)
-    )
-  );
+  // Staggered hedge: wait up to 550ms for primary; if still pending or null, race backups too
+  const hedgeGate = new Promise<'hedge'>((resolve) => setTimeout(() => resolve('hedge'), 550));
+  const firstWinner = await Promise.race([
+    primaryPromise.then((v) => (v ? v : 'primary-null' as const)),
+    hedgeGate,
+  ]);
+  if (firstWinner !== 'hedge' && firstWinner !== 'primary-null') {
+    return firstWinner;
+  }
+
+  return raceFirstNonNull([
+    primaryPromise,
+    ...targets.slice(1).map((h) =>
+      extractDirectStreamFromEmbedUrl(buildUrl(h), season, episode, 2000, appLanguage)
+    ),
+  ]);
 }
 
 /**

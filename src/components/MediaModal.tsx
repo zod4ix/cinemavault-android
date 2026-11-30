@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { 
   X, Play, Heart, Download, Check, Wifi, HardDrive, 
   Layers, Clock, Copy, Sparkles, Globe, Youtube, Loader2, Users, ExternalLink,
-  ChevronLeft, ChevronRight, Share2
+  ChevronLeft, ChevronRight, Share2, Sliders
 } from 'lucide-react';
 import { MediaItem, Season, Episode, MediaSource, TorrentItem } from '../types/movie';
 import { storageService, VideoQualityPref } from '../services/storage';
@@ -13,7 +13,7 @@ import { getCinemetaSeasons } from '../services/cinemeta';
 import { torrentService, matchesTorrentFilter } from '../services/torrent';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useOverview } from '../i18n/useOverview';
-import { ServerHealth, isSeriesLike } from '../services/servers';
+import { ServerHealth, isSeriesLike, getCachedIds } from '../services/servers';
 import { extractDirectStreamByImdb } from '../services/streamExtractor';
 import { openExternalDownload } from '../services/updater';
 import { RatingFeedback } from './RatingFeedback';
@@ -24,22 +24,26 @@ import { ShareModal } from './ShareModal';
 
 interface MediaModalProps {
   media: MediaItem | null;
+  isSuspended?: boolean;
   onClose: () => void;
   onPlayOnline: (media: MediaItem, source: MediaSource, episode?: Episode, quality?: VideoQualityPref) => void;
   isFavorite: boolean;
   onToggleFavorite: (media: MediaItem) => void;
   onSelectMedia?: (media: MediaItem) => void;
   favorites?: MediaItem[];
+  onOpenDeviceSettings?: () => void;
 }
 
 export const MediaModal: React.FC<MediaModalProps> = ({
   media,
+  isSuspended = false,
   onClose,
   onPlayOnline,
   isFavorite,
   onToggleFavorite,
   onSelectMedia,
   favorites = [],
+  onOpenDeviceSettings,
 }) => {
   const { language, t, tg, title } = useLanguage();
   const overview = useOverview(media);
@@ -66,12 +70,12 @@ export const MediaModal: React.FC<MediaModalProps> = ({
   const similarRowRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!media) return;
+    if (!media || isSuspended) return;
     const tId = setTimeout(() => {
       watchNowBtnRef.current?.focus({ preventScroll: true });
     }, 100);
     return () => clearTimeout(tId);
-  }, [media?.id]);
+  }, [media?.id, isSuspended]);
 
   useEffect(() => {
     if (!media) return;
@@ -83,8 +87,9 @@ export const MediaModal: React.FC<MediaModalProps> = ({
     setServerHealth({});
 
     // Pre-warm direct HLS (.m3u8) stream in background so clicking "Watch Now" starts in 0ms!
-    if (media.imdbId) {
-      extractDirectStreamByImdb(media.imdbId, 1, 1, isSeriesLike(media), language).catch(() => null);
+    const initImdb = media.imdbId || getCachedIds(media).imdb;
+    if (initImdb) {
+      extractDirectStreamByImdb(initImdb, 1, 1, isSeriesLike(media), language).catch(() => null);
     }
 
     // Resolve IDs & UA dubbing in background without hammering all external embed hosts
@@ -92,7 +97,12 @@ export const MediaModal: React.FC<MediaModalProps> = ({
       withHealth: false,
       language,
     }).then((resolved) => {
-      if (active && resolved.length > 0) setSources(resolved);
+      if (!active) return;
+      if (resolved.length > 0) setSources(resolved);
+      const resolvedImdb = media.imdbId || getCachedIds(media).imdb;
+      if (resolvedImdb && resolvedImdb !== initImdb) {
+        extractDirectStreamByImdb(resolvedImdb, 1, 1, isSeriesLike(media), language).catch(() => null);
+      }
     });
 
     // Live search torrents prioritized by active app language
@@ -172,7 +182,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
 
   // Handle remote control Escape / Back key inside Modal
   useEffect(() => {
-    if (!media) return;
+    if (!media || isSuspended) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
@@ -180,7 +190,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [media, onClose]);
+  }, [media, isSuspended, onClose]);
 
   // Load similar movies & recommendations based on genre, plot, director and cast
   useEffect(() => {
@@ -286,8 +296,12 @@ export const MediaModal: React.FC<MediaModalProps> = ({
     : t('genreFilm');
 
   return (
-    <div 
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6 bg-black/90 animate-fadeIn"
+    <div
+      data-modal-scope="true"
+      data-modal-backdrop="true"
+      className={`fixed inset-0 z-50 ${
+        isSuspended ? 'hidden' : 'flex'
+      } items-end sm:items-center justify-center p-0 sm:p-6 bg-black/90 animate-fadeIn`}
       onClick={onClose}
     >
       <div 
@@ -386,6 +400,19 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                 <Share2 className="w-4 h-4 shrink-0 text-blue-400" />
                 <span>Поділитися</span>
               </button>
+
+              {onOpenDeviceSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenDeviceSettings}
+                  tabIndex={0}
+                  className="px-3 py-2.5 rounded-xl border font-bold text-xs flex items-center gap-1.5 transition-all shrink-0 tv-btn-focus focus:outline-none bg-black/60 hover:bg-cyan-600 text-cyan-300 hover:text-white border-white/20 hover:border-cyan-400"
+                  title="Налаштування пристрою, пульта та плеєра"
+                >
+                  <Sliders className="w-4 h-4 shrink-0" />
+                  <span className="hidden sm:inline">Пристрій</span>
+                </button>
+              )}
 
               <RatingFeedback media={media} size="md" />
             </div>
@@ -941,6 +968,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
+                    data-dpad-skip="true"
                     onClick={() => scrollSimilar('left')}
                     tabIndex={0}
                     aria-label="Попередні схожі"
@@ -950,6 +978,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                   </button>
                   <button
                     type="button"
+                    data-dpad-skip="true"
                     onClick={() => scrollSimilar('right')}
                     tabIndex={0}
                     aria-label="Наступні схожі"
@@ -964,7 +993,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
               <div
                 ref={similarRowRef}
                 data-nav-row="modal-similar-row"
-                className="flex items-start gap-3 sm:gap-3.5 overflow-x-auto pb-2 pt-1 scrollbar-none snap-x snap-mandatory"
+                className="flex items-start gap-3 sm:gap-3.5 overflow-x-auto pb-2 pt-1 scrollbar-none"
               >
                 {loadingSimilar && similarItems.length === 0 ? (
                   Array.from({ length: 5 }).map((_, idx) => (

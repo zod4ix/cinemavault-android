@@ -480,7 +480,7 @@ public class MainActivity extends BridgeActivity {
             "try{window.open=function(){return null;};}catch(e){}" +
             "var isSubframe=(window!==window.top);" +
             "var audioCtx=null,gainNode=null,hookedVideo=null;" +
-            "var preferredLang='ua',langAutoAttempts=0,langAutoSelected=false;" +
+            "var preferredLang='ua',langAutoAttempts=0,langAutoSelected=false,fatalReported=false,autoPlayAttempts=0;" +
             "var VOICE_SELECTORS='.b-translators__item, [data-translator_id], .pljs-menu li, [class*=\"translator\"], [class*=\"voice\"], select.pljs-audio option, select[name*=\"voice\"] option, select[name*=\"audio\"] option, [data-voice], .voice-btn, .audio-track-item, [data-audio]';" +
             "function getActiveVideo(){" +
             "  var vids=document.querySelectorAll('video');" +
@@ -589,8 +589,38 @@ public class MainActivity extends BridgeActivity {
             "    },'*');" +
             "  }catch(e){}" +
             "}" +
+            "function sweepAdsAndPreRolls(){" +
+            "  if(!isSubframe)return;" +
+            "  try{" +
+            "    var skipBtns=document.querySelectorAll('.pljs-skip, .vjs-skip-button, .jw-skipIcon, .jw-skip, [class*=\"skip-ad\"], [id*=\"skip-ad\"], [class*=\"ad-skip\"]');" +
+            "    for(var i=0;i<skipBtns.length;i++){var sb=skipBtns[i];if(sb&&sb.offsetParent!==null){try{sb.click();}catch(e){}}}" +
+            "    var links=document.querySelectorAll('a[target=\"_blank\"]');" +
+            "    for(var l=0;l<links.length;l++){var r=links[l].getBoundingClientRect();if(r.width>window.innerWidth*0.6&&r.height>window.innerHeight*0.6&&!links[l].querySelector('video')){links[l].style.display='none';links[l].style.pointerEvents='none';}}" +
+            "  }catch(e){}" +
+            "}" +
+            "function checkFatalPlayerErrors(){" +
+            "  if(!isSubframe||fatalReported)return;" +
+            "  try{" +
+            "    var v=getActiveVideo();" +
+            "    if(v&&(v.readyState>=2||v.currentTime>0.5||(v.currentSrc&&v.duration>0)))return;" +
+            "    var bodyTxt=(document.body&&(document.body.innerText||document.body.textContent)||'').slice(0,2200);" +
+            "    if(!bodyTxt)return;" +
+            "    var fatalMatch=bodyTxt.match(/themeLoadFailed|не удалось загрузить тему|Error Code:\\s*233011|Error Code:\\s*232\\d+|This video file cannot be played|Video not found|File not found|Відео не знайдено|Видео не найдено|недоступно у вашому регіоні|not available in your country|Video unavailable|502 Bad Gateway|503 Service Temporarily Unavailable/i);" +
+            "    if(fatalMatch){fatalReported=true;try{window.top.postMessage({__cinemaPlayerBridge:true,type:'subframeFatalError',reason:fatalMatch[0]},'*');}catch(ex){}}" +
+            "  }catch(e){}" +
+            "}" +
+            "function tryAutoStartVideo(){" +
+            "  if(!isSubframe||fatalReported||autoPlayAttempts>=5)return;" +
+            "  autoPlayAttempts++;" +
+            "  try{" +
+            "    var v=getActiveVideo();" +
+            "    if(v){if(!v.paused&&v.currentTime>0.2){autoPlayAttempts=99;return;}if(v.paused&&v.currentTime<0.5){v.play().catch(function(){});var bigPlay=document.querySelector('.vjs-big-play-button, .pljs-play, .jw-icon-display, [class*=\"big-play\"]');if(bigPlay&&bigPlay.offsetParent!==null){try{bigPlay.click();}catch(ex){}}}}" +
+            "  }catch(e){}" +
+            "}" +
             "if(isSubframe){" +
             "  setInterval(function(){" +
+            "    sweepAdsAndPreRolls();" +
+            "    checkFatalPlayerErrors();" +
             "    var v=getActiveVideo();" +
             "    if(v&&!v.__cinemaHooked){" +
             "      v.__cinemaHooked=true;" +
@@ -599,6 +629,7 @@ public class MainActivity extends BridgeActivity {
             "      v.addEventListener('play',reportState);" +
             "      v.addEventListener('pause',reportState);" +
             "    }" +
+            "    tryAutoStartVideo();" +
             "    tryAutoSelectPreferredVoice();" +
             "    if(v)reportState();" +
             "  },650);" +
@@ -1269,10 +1300,21 @@ public class MainActivity extends BridgeActivity {
             return combinedLower.contains("projector") ||
                 combinedLower.contains("hy300") ||
                 combinedLower.contains("hy320") ||
+                combinedLower.contains("magcubic") ||
+                combinedLower.contains("transpeed") ||
                 combinedLower.contains("xgimi") ||
                 combinedLower.contains("wanbo") ||
                 combinedLower.contains("dangbei") ||
-                combinedLower.contains("formovie");
+                combinedLower.contains("formovie") ||
+                combinedLower.contains("yaber") ||
+                combinedLower.contains("wimius") ||
+                combinedLower.contains("toptro") ||
+                combinedLower.contains("happrun") ||
+                combinedLower.contains("aurzen") ||
+                combinedLower.contains("vankyo") ||
+                combinedLower.contains("mibox") ||
+                combinedLower.contains("tvbox") ||
+                combinedLower.contains("shield");
         } catch (Exception ignored) {
             return false;
         }
@@ -1283,7 +1325,7 @@ public class MainActivity extends BridgeActivity {
             String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             if (v != null && !v.trim().isEmpty()) return v.trim();
         } catch (Exception ignored) {}
-        return "3.7.7";
+        return "3.7.8";
     }
 
     private void enterImmersiveLandscape() {
@@ -1741,6 +1783,11 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public boolean isNativePlayerSupported() {
             return nativeVideoOverlay != null;
+        }
+
+        @JavascriptInterface
+        public boolean isTvOrProjector() {
+            return isTvOrProjectorDevice();
         }
 
         @JavascriptInterface

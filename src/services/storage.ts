@@ -11,6 +11,9 @@ const LEGACY_FAVORITES_KEY = 'cinemavault_favorites';
 const LEGACY_HISTORY_KEY = 'cinemavault_history';
 
 export type VideoQualityPref = 'auto' | '4K' | '1080p' | '720p' | '480p';
+export type DeviceControlProfile = 'auto' | 'tv_remote' | 'air_mouse' | 'touch' | 'desktop';
+export type CardOpenBehavior = 'auto' | 'menu' | 'player';
+export type AndroidPlayerEngine = 'auto' | 'native' | 'web';
 
 export interface UserSettings {
   autoPlayNext: boolean;
@@ -18,6 +21,10 @@ export interface UserSettings {
   preferUkrainianAudio: boolean;
   filterOutCamRips: boolean;
   customRezkaMirror?: string;
+  deviceProfile?: DeviceControlProfile;
+  cardOpenBehavior?: CardOpenBehavior;
+  androidPlayerEngine?: AndroidPlayerEngine;
+  tvLargeFocus?: boolean;
 }
 
 export const defaultSettings: UserSettings = {
@@ -25,6 +32,10 @@ export const defaultSettings: UserSettings = {
   defaultQuality: 'auto',
   preferUkrainianAudio: true,
   filterOutCamRips: true,
+  deviceProfile: 'auto',
+  cardOpenBehavior: 'auto',
+  androidPlayerEngine: 'auto',
+  tvLargeFocus: true,
 };
 
 // Lightweight IndexedDB helper for resilient storage

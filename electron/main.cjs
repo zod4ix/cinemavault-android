@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell, ipcMain, session } = require('electron');
+const { app, BrowserWindow, shell, ipcMain, session, powerSaveBlocker } = require('electron');
 const path = require('path');
 const http = require('http');
 const https = require('https');
@@ -7,7 +7,7 @@ const os = require('os');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
-let PKG_VERSION = '3.7.7';
+let PKG_VERSION = '3.7.8';
 try {
   const pkgPath = path.join(__dirname, '..', 'package.json');
   if (fs.existsSync(pkgPath)) {
@@ -19,12 +19,12 @@ try {
   // keep fallback
 }
 
-// Enable unrestricted media playback, HLS streaming, DNS-over-HTTPS & ECH (ISP block bypass)
+// Enable unrestricted media playback, HLS streaming, hardware decode, DNS-over-HTTPS & ECH
 app.commandLine.appendSwitch('no-sandbox');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 app.commandLine.appendSwitch(
   'enable-features',
-  'DnsOverHttps,EncryptedClientHello,TLS13EarlyData'
+  'DnsOverHttps,EncryptedClientHello,TLS13EarlyData,PlatformHEVCDecoderSupport'
 );
 app.commandLine.appendSwitch(
   'disable-features',
@@ -33,11 +33,13 @@ app.commandLine.appendSwitch(
 app.commandLine.appendSwitch('ignore-certificate-errors');
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
 app.commandLine.appendSwitch('enable-gpu-rasterization');
+app.commandLine.appendSwitch('enable-accelerated-video-decode');
 
+const CHROME_VER = (process.versions && process.versions.chrome) ? process.versions.chrome : '136.0.0.0';
 const CLEAN_USER_AGENT =
   process.platform === 'darwin'
-    ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
-    : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+    ? `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_VER} Safari/537.36`
+    : `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_VER} Safari/537.36`;
 
 app.userAgentFallback = CLEAN_USER_AGENT;
 
@@ -60,6 +62,11 @@ const MIME_TYPES = {
   '.mp4': 'video/mp4',
   '.webm': 'video/webm',
   '.m3u8': 'application/vnd.apple.mpegurl',
+  '.wasm': 'application/wasm',
+  '.opus': 'audio/opus',
+  '.vtt': 'text/vtt; charset=utf-8',
+  '.srt': 'text/plain; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
 };
 
 const TRUSTED_EXTERNAL_DOMAINS = [
@@ -516,6 +523,7 @@ let mainWindow = null;
 let localServer = null;
 let localServerUrl = null;
 let pendingDeepLinkUrl = null;
+let playbackPowerSaveId = null;
 
 function extractDeepLinkFromArgv(argv) {
   if (!Array.isArray(argv)) return null;
@@ -571,7 +579,7 @@ app.on('open-url', (event, url) => {
 function startLocalStaticServer() {
   return new Promise((resolve) => {
     const distDir = path.join(__dirname, '../dist');
-    const server = http.createServer((req, res) => {
+    const server = http.createServer(async (req, res) => {
       try {
         const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
         let pathname = decodeURIComponent(parsedUrl.pathname);
@@ -583,18 +591,23 @@ function startLocalStaticServer() {
         const safePath = path.normalize(pathname).replace(/^(\.\.(\/|\\|$))+/, '');
         let filePath = path.join(distDir, safePath);
 
-        if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        try {
+          const stat = await fs.promises.stat(filePath);
+          if (stat.isDirectory()) {
+            filePath = path.join(distDir, 'index.html');
+          }
+        } catch {
           filePath = path.join(distDir, 'index.html');
         }
 
         const ext = path.extname(filePath).toLowerCase();
         const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-        const data = fs.readFileSync(filePath);
+        const data = await fs.promises.readFile(filePath);
 
         res.writeHead(200, {
           'Content-Type': contentType,
           'Access-Control-Allow-Origin': '*',
-          'Cache-Control': 'no-cache',
+          'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
         });
         res.end(data);
       } catch (err) {
@@ -854,6 +867,23 @@ function setupIpcHandlers() {
   ipcMain.on('cinema-set-fullscreen', (_event, fullscreen) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setFullScreen(Boolean(fullscreen));
+    }
+  });
+
+  ipcMain.on('cinema-set-playback-active', (_event, active) => {
+    try {
+      if (active) {
+        if (playbackPowerSaveId === null || !powerSaveBlocker.isStarted(playbackPowerSaveId)) {
+          playbackPowerSaveId = powerSaveBlocker.start('prevent-display-sleep');
+        }
+      } else if (playbackPowerSaveId !== null) {
+        if (powerSaveBlocker.isStarted(playbackPowerSaveId)) {
+          powerSaveBlocker.stop(playbackPowerSaveId);
+        }
+        playbackPowerSaveId = null;
+      }
+    } catch {
+      // ignore powerSaveBlocker errors
     }
   });
 
@@ -1134,7 +1164,8 @@ function getDesktopTelemetryObject() {
   let featureUpdate = '';
   if (major === 10 && build >= 22000) {
     osName = 'Windows 11';
-    if (build >= 26100) featureUpdate = '24H2';
+    if (build >= 26200) featureUpdate = '25H2';
+    else if (build >= 26100) featureUpdate = '24H2';
     else if (build >= 22631) featureUpdate = '23H2';
     else if (build >= 22621) featureUpdate = '22H2';
     else featureUpdate = '21H2';
@@ -1193,9 +1224,30 @@ async function createWindow() {
       ? 'icon.ico'
       : 'icon.png';
 
+  const winStateFile = path.join(app.getPath('userData'), 'window-state.json');
+  let winState = { width: 1360, height: 840, isMaximized: false };
+  try {
+    if (fs.existsSync(winStateFile)) {
+      const parsedState = JSON.parse(fs.readFileSync(winStateFile, 'utf8'));
+      if (parsedState && typeof parsedState.width === 'number' && typeof parsedState.height === 'number') {
+        winState = {
+          width: Math.max(960, parsedState.width),
+          height: Math.max(600, parsedState.height),
+          x: typeof parsedState.x === 'number' ? parsedState.x : undefined,
+          y: typeof parsedState.y === 'number' ? parsedState.y : undefined,
+          isMaximized: Boolean(parsedState.isMaximized),
+        };
+      }
+    }
+  } catch {
+    // ignore corrupt window state
+  }
+
   mainWindow = new BrowserWindow({
-    width: 1360,
-    height: 840,
+    width: winState.width,
+    height: winState.height,
+    x: winState.x,
+    y: winState.y,
     minWidth: 960,
     minHeight: 600,
     show: !isVerifyMode,
@@ -1213,6 +1265,29 @@ async function createWindow() {
       sandbox: false,
     },
   });
+
+  if (!isVerifyMode && winState.isMaximized) {
+    mainWindow.maximize();
+  }
+
+  const persistWindowState = () => {
+    if (!mainWindow || mainWindow.isDestroyed() || isVerifyMode) return;
+    try {
+      const isMax = mainWindow.isMaximized();
+      const bounds = isMax ? winState : mainWindow.getBounds();
+      winState = {
+        width: Math.max(960, bounds.width || 1360),
+        height: Math.max(600, bounds.height || 840),
+        x: bounds.x,
+        y: bounds.y,
+        isMaximized: isMax,
+      };
+      fs.writeFileSync(winStateFile, JSON.stringify(winState), 'utf8');
+    } catch {
+      // ignore
+    }
+  };
+  mainWindow.on('close', persistWindowState);
 
   // Block ad popups from streaming balancers; open legitimate links in OS browser
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -1248,6 +1323,7 @@ async function createWindow() {
     try {
       const mainFrame = mainWindow.webContents.mainFrame;
       const allFrames = mainFrame.framesInSubtree;
+      if (!allFrames || allFrames.length <= 1) return;
       for (const frame of allFrames) {
         if (!frame || frame.isDestroyed() || frame === mainFrame) continue;
         const fUrl = frame.url || '';
@@ -1310,14 +1386,12 @@ async function createWindow() {
     }
   );
 
-  // Keyboard shortcuts (F11 fullscreen toggle, Ctrl+Shift+I DevTools in debug)
+  // Keyboard shortcuts (F11 fullscreen toggle; let renderer handle Escape in VideoPlayer menus first)
   mainWindow.webContents.on('before-input-event', (event, input) => {
     if (input.type === 'keyDown' && mainWindow && !mainWindow.isDestroyed()) {
       if (input.key === 'F11') {
         mainWindow.setFullScreen(!mainWindow.isFullScreen());
         event.preventDefault();
-      } else if (input.key === 'Escape' && mainWindow.isFullScreen()) {
-        mainWindow.setFullScreen(false);
       }
     }
   });
@@ -1374,6 +1448,14 @@ async function createWindow() {
   }
 
   mainWindow.on('closed', () => {
+    if (playbackPowerSaveId !== null) {
+      try {
+        if (powerSaveBlocker.isStarted(playbackPowerSaveId)) {
+          powerSaveBlocker.stop(playbackPowerSaveId);
+        }
+      } catch {}
+      playbackPowerSaveId = null;
+    }
     mainWindow = null;
   });
 }

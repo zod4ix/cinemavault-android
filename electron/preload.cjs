@@ -6,6 +6,9 @@ const bridgeApi = {
   setPlayerFullscreen: (fullscreen) => {
     ipcRenderer.send('cinema-set-fullscreen', Boolean(fullscreen));
   },
+  setPlaybackActive: (active) => {
+    ipcRenderer.send('cinema-set-playback-active', Boolean(active));
+  },
   simulateScreenTap: (normX, normY) => {
     ipcRenderer.send('cinema-simulate-tap', Number(normX) || 0.5, Number(normY) || 0.5);
   },

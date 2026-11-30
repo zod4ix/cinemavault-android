@@ -32,6 +32,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
 
   const [bgSrc, setBgSrc] = useState<string>('');
   const [isHovered, setIsHovered] = useState<boolean>(false);
+  const [hasFocus, setHasFocus] = useState<boolean>(false);
   const [isTransitioning, setIsTransitioning] = useState<boolean>(false);
   const touchStartXRef = useRef<number | null>(null);
 
@@ -48,12 +49,12 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   }, [activeMedia]);
 
   useEffect(() => {
-    if (safeItems.length <= 1 || isHovered) return;
+    if (safeItems.length <= 1 || isHovered || hasFocus) return;
     const interval = setInterval(() => {
       onIndexChange((currentIndex + 1) % safeItems.length);
     }, 7500);
     return () => clearInterval(interval);
-  }, [safeItems.length, currentIndex, isHovered, onIndexChange]);
+  }, [safeItems.length, currentIndex, isHovered, hasFocus, onIndexChange]);
 
   const handlePrev = () => {
     if (safeItems.length <= 1) return;
@@ -94,6 +95,12 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
       className="group relative w-full max-w-full min-h-[340px] sm:min-h-[450px] lg:min-h-[530px] overflow-hidden select-none bg-[#07090e] flex flex-col justify-end"
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
+      onFocusCapture={() => setHasFocus(true)}
+      onBlurCapture={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setHasFocus(false);
+        }
+      }}
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
     >
@@ -229,6 +236,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
                 {safeItems.slice(0, 10).map((_, idx) => (
                   <button
                     key={idx}
+                    data-dpad-skip="true"
                     onClick={() => onIndexChange(idx)}
                     tabIndex={0}
                     className={`h-2 rounded-full transition-all duration-300 shrink-0 tv-btn-focus focus:outline-none ${

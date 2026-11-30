@@ -176,6 +176,7 @@ export const UserTopRatedSection: React.FC<UserTopRatedSectionProps> = ({
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
+              data-dpad-skip="true"
               onClick={() => scroll('left')}
               tabIndex={0}
               aria-label="Попередні"
@@ -185,6 +186,7 @@ export const UserTopRatedSection: React.FC<UserTopRatedSectionProps> = ({
             </button>
             <button
               type="button"
+              data-dpad-skip="true"
               onClick={() => scroll('right')}
               tabIndex={0}
               aria-label="Наступні"
@@ -205,7 +207,7 @@ export const UserTopRatedSection: React.FC<UserTopRatedSectionProps> = ({
         onMouseUp={handleMouseUpOrLeave}
         onMouseLeave={handleMouseUpOrLeave}
         onWheel={handleWheel}
-        className="flex items-stretch gap-3 sm:gap-3.5 md:gap-4 overflow-x-auto scrollbar-none px-3.5 sm:px-6 lg:px-8 py-2 snap-x snap-mandatory scroll-smooth"
+        className="flex items-stretch gap-3 sm:gap-3.5 md:gap-4 overflow-x-auto scrollbar-none px-3.5 sm:px-6 lg:px-8 py-2"
       >
         {topItems.map((media, index) => {
           const stats = userRatingService.getRatingStats(media);

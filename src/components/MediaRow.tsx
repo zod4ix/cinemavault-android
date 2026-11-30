@@ -120,6 +120,7 @@ export const MediaRow: React.FC<MediaRowProps> = ({
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
+            data-dpad-skip="true"
             onClick={() => scroll('left')}
             tabIndex={0}
             aria-label="Попередні"
@@ -129,6 +130,7 @@ export const MediaRow: React.FC<MediaRowProps> = ({
           </button>
           <button
             type="button"
+            data-dpad-skip="true"
             onClick={() => scroll('right')}
             tabIndex={0}
             aria-label="Наступні"
@@ -139,7 +141,7 @@ export const MediaRow: React.FC<MediaRowProps> = ({
         </div>
       </div>
 
-      {/* Row Scroll Container: Exact whole-card fractional widths + CSS Scroll Snap */}
+      {/* Row Scroll Container: Exact whole-card fractional widths */}
       <div
         ref={rowRef}
         data-nav-row="media-row"
@@ -148,7 +150,7 @@ export const MediaRow: React.FC<MediaRowProps> = ({
         onMouseUp={handleMouseUpOrLeave}
         onMouseLeave={handleMouseUpOrLeave}
         onWheel={handleWheel}
-        className={`flex items-start gap-3 sm:gap-3.5 md:gap-4 overflow-x-auto px-3.5 sm:px-6 lg:px-8 scroll-px-3.5 sm:scroll-px-6 lg:scroll-px-8 snap-x snap-mandatory scrollbar-none scroll-smooth pb-2 ${
+        className={`flex items-start gap-3 sm:gap-3.5 md:gap-4 overflow-x-auto px-3.5 sm:px-6 lg:px-8 py-2 scrollbar-none ${
           isDragging ? 'drag-scroll-active cursor-grabbing' : 'cursor-default'
         }`}
       >
