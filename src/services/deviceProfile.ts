@@ -119,7 +119,7 @@ export function shouldCardDirectPlay(): boolean {
 
 export function shouldUseNativeExoPlayer(): boolean {
   const { androidPlayerEngine } = getDeviceControlSettings();
-  return androidPlayerEngine !== 'web';
+  return androidPlayerEngine === 'native';
 }
 
 export function markRuntimeDpadUsed(used: boolean) {

@@ -8,26 +8,43 @@ import { formatRating } from '../services/rating';
 
 interface HeroBannerProps {
   items: MediaItem[];
-  currentIndex: number;
-  onIndexChange: (index: number) => void;
+  currentIndex?: number;
+  onIndexChange?: (index: number) => void;
+  paused?: boolean;
   onPlay: (media: MediaItem) => void;
   onOpenDetails: (media: MediaItem) => void;
-  isFavorite: boolean;
+  favoriteIds?: Set<string>;
+  isFavorite?: boolean;
   onToggleFavorite: (media: MediaItem) => void;
 }
 
 export const HeroBanner: React.FC<HeroBannerProps> = ({
   items,
-  currentIndex,
+  currentIndex: controlledIndex,
   onIndexChange,
+  paused = false,
   onPlay,
   onOpenDetails,
-  isFavorite,
+  favoriteIds,
+  isFavorite: controlledFavorite,
   onToggleFavorite,
 }) => {
   const { t, tg, title } = useLanguage();
+  const [internalIndex, setInternalIndex] = useState<number>(0);
   const safeItems = items && items.length > 0 ? items : [];
+  const currentIndex =
+    typeof controlledIndex === 'number'
+      ? controlledIndex % Math.max(1, safeItems.length)
+      : internalIndex % Math.max(1, safeItems.length);
+  const setIndex = (nextIdx: number) => {
+    setInternalIndex(nextIdx);
+    onIndexChange?.(nextIdx);
+  };
   const activeMedia = safeItems[currentIndex] || safeItems[0];
+  const isFavorite =
+    typeof controlledFavorite === 'boolean'
+      ? controlledFavorite
+      : Boolean(activeMedia && favoriteIds?.has(activeMedia.id.toString()));
   const overview = useOverview(activeMedia);
 
   const [bgSrc, setBgSrc] = useState<string>('');
@@ -49,21 +66,21 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
   }, [activeMedia]);
 
   useEffect(() => {
-    if (safeItems.length <= 1 || isHovered || hasFocus) return;
+    if (safeItems.length <= 1 || isHovered || hasFocus || paused) return;
     const interval = setInterval(() => {
-      onIndexChange((currentIndex + 1) % safeItems.length);
+      setIndex((currentIndex + 1) % safeItems.length);
     }, 7500);
     return () => clearInterval(interval);
-  }, [safeItems.length, currentIndex, isHovered, hasFocus, onIndexChange]);
+  }, [safeItems.length, currentIndex, isHovered, hasFocus, paused]);
 
   const handlePrev = () => {
     if (safeItems.length <= 1) return;
-    onIndexChange((currentIndex - 1 + safeItems.length) % safeItems.length);
+    setIndex((currentIndex - 1 + safeItems.length) % safeItems.length);
   };
 
   const handleNext = () => {
     if (safeItems.length <= 1) return;
-    onIndexChange((currentIndex + 1) % safeItems.length);
+    setIndex((currentIndex + 1) % safeItems.length);
   };
 
   const handleTouchStart = (e: React.TouchEvent) => {
@@ -237,7 +254,7 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
                   <button
                     key={idx}
                     data-dpad-skip="true"
-                    onClick={() => onIndexChange(idx)}
+                    onClick={() => setIndex(idx)}
                     tabIndex={0}
                     className={`h-2 rounded-full transition-all duration-300 shrink-0 tv-btn-focus focus:outline-none ${
                       idx === currentIndex

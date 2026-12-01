@@ -24,8 +24,15 @@ export interface ExtractedStreamResult {
   sourceHost: string;
 }
 
-const MOBILE_UA =
+const FALLBACK_MOBILE_UA =
   'Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36';
+
+function getRuntimeUserAgent(): string {
+  if (typeof navigator !== 'undefined' && navigator.userAgent) {
+    return navigator.userAgent;
+  }
+  return FALLBACK_MOBILE_UA;
+}
 
 const UKR_VOICE_REGEX =
   /(укр|ukr|\bua\b|uateam|1\+1|2\+2|новий|ictv|стб|тет|суспільн|цікава|незламн|postmodern|le\s?doyen|tak\s?treba|dniprofilm|дніпро|толока|hurtom|гуртом|кінопаб|bambooua|fanvox|незупиняй|бабай|melodic|gwean|двохголос.*укр|дубл.*укр|багатоголос.*укр|озвуч.*укр)/i;
@@ -90,9 +97,9 @@ const strmFreeCache = new Map<
 >();
 
 const REZKA_MIRROR_HOSTS = [
-  'api.embess.ws',
-  'api.namy.ws',
   'api.kinogram.best',
+  'api.namy.ws',
+  'api.embess.ws',
   'api.delivembd.ws',
 ];
 
@@ -106,7 +113,7 @@ async function fetchHtmlOrJson(
       const r = await CapacitorHttp.get({
         url,
         headers: {
-          'User-Agent': MOBILE_UA,
+          'User-Agent': getRuntimeUserAgent(),
           Accept: 'text/html,application/json,*/*',
           ...extraHeaders,
         },
@@ -528,6 +535,7 @@ export async function extractDirectStreamByImdb(
   });
   const targets = aliveHosts.length > 0 ? aliveHosts : orderedHosts;
 
+  // Parallel fast-start race on top 2 fastest mirrors + short hedge for backups (faster than HDRezka web)
   const primaryPromise = extractDirectStreamFromEmbedUrl(
     buildUrl(targets[0]),
     season,
@@ -535,21 +543,27 @@ export async function extractDirectStreamByImdb(
     1800,
     appLanguage
   );
-  if (targets.length === 1) return primaryPromise;
+  const secondaryPromise = extractDirectStreamFromEmbedUrl(
+    buildUrl(targets[1]),
+    season,
+    episode,
+    1800,
+    appLanguage
+  );
 
-  // Staggered hedge: wait up to 550ms for primary; if still pending or null, race backups too
-  const hedgeGate = new Promise<'hedge'>((resolve) => setTimeout(() => resolve('hedge'), 550));
-  const firstWinner = await Promise.race([
-    primaryPromise.then((v) => (v ? v : 'primary-null' as const)),
-    hedgeGate,
+  const fastPairWinner = await raceFirstNonNull([
+    primaryPromise,
+    secondaryPromise,
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), 950)),
   ]);
-  if (firstWinner !== 'hedge' && firstWinner !== 'primary-null') {
-    return firstWinner;
+  if (fastPairWinner) {
+    return fastPairWinner;
   }
 
   return raceFirstNonNull([
     primaryPromise,
-    ...targets.slice(1).map((h) =>
+    secondaryPromise,
+    ...targets.slice(2).map((h) =>
       extractDirectStreamFromEmbedUrl(buildUrl(h), season, episode, 2000, appLanguage)
     ),
   ]);

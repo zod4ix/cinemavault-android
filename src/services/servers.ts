@@ -441,13 +441,13 @@ function buildRezkaMirrorUrl(host: string, mirrorName: string, c: Ctx): string |
  * Automatically prioritized according to the active app language (uk / en / pl / es / ru).
  */
 const PROVIDERS: ProviderDef[] = [
-  // ──────── 1. HDREZKA PRIMARY SERVERS (UKRAINIAN / MULTI-STUDIO PRIORITY) ────────
+  // ──────── 1. HDREZKA PRIMARY SERVERS (FASTEST MULTI-CDN MIRRORS FIRST) ────────
   {
-    id: 'rezka-embess',
+    id: 'rezka-kinogram',
     name: '🎬 HDRezka #1 • Українська та всі студії (1080p FHD)',
     badge: '🇺🇦 HDRezka #1',
     langs: ['UA', 'UK', 'RU', 'MULTI', 'SUB'],
-    build: (c) => buildRezkaMirrorUrl('api.embess.ws', 'embess', c),
+    build: (c) => buildRezkaMirrorUrl('api.kinogram.best', 'kinogram', c),
   },
   {
     id: 'rezka-namy',
@@ -457,11 +457,11 @@ const PROVIDERS: ProviderDef[] = [
     build: (c) => buildRezkaMirrorUrl('api.namy.ws', 'namy', c),
   },
   {
-    id: 'rezka-kinogram',
-    name: '🎬 HDRezka #3 • Kinogram VIP (Укр / Багатозвучка 1080p)',
+    id: 'rezka-embess',
+    name: '🎬 HDRezka #3 • Embess VIP (Укр / Багатозвучка 1080p)',
     badge: '🇺🇦 HDRezka #3',
-    langs: ['UA', 'UK', 'RU', 'MULTI'],
-    build: (c) => buildRezkaMirrorUrl('api.kinogram.best', 'kinogram', c),
+    langs: ['UA', 'UK', 'RU', 'MULTI', 'SUB'],
+    build: (c) => buildRezkaMirrorUrl('api.embess.ws', 'embess', c),
   },
   {
     id: 'rezka-delivembd',
@@ -787,23 +787,25 @@ export function hierarchyTierForLanguage(
     return 6;
   }
   if (appLanguage === 'pl') {
-    if (id === 'pl-vidsrc-wtf' || id === 'pl-vidnest') return 0;
-    if (isPl) return 1;
-    if (isEn) return 2;
-    if (isEs) return 3;
-    if (isRezka || isUa) return 4;
-    return 5;
-  }
-  if (appLanguage === 'es') {
-    if (id === 'es-vidsrc-wtf' || id === 'es-vidfast' || id === 'es-vidnest') return 0;
-    if (isEs) return 1;
+    if (id === 'pl-vidlink' || id === 'pl-vidnest' || id === 'pl-vidsrc-su') return 0;
+    if (isPl && id !== 'pl-vidsrc-wtf' && id !== 'pl-multiembed') return 1;
     if (isEn) return 2;
     if (isPl) return 3;
-    if (isRezka || isUa) return 4;
-    return 5;
+    if (isEs) return 4;
+    if (isRezka || isUa) return 5;
+    return 6;
+  }
+  if (appLanguage === 'es') {
+    if (id === 'es-vidlink' || id === 'es-vidfast' || id === 'es-vidnest' || id === 'es-vidsrc-su') return 0;
+    if (isEs && id !== 'es-vidsrc-wtf' && id !== 'es-multiembed') return 1;
+    if (isEn) return 2;
+    if (isEs) return 3;
+    if (isPl) return 4;
+    if (isRezka || isUa) return 5;
+    return 6;
   }
   if (appLanguage === 'ru') {
-    if (id === 'rezka-embess') return 0;
+    if (id === 'rezka-kinogram' || id === 'rezka-namy') return 0;
     if (isRezka) return 1;
     if (id === 'kinobox-multi' || s.langs?.includes('RU')) return 2;
     if (isUa) return 3;
@@ -811,8 +813,8 @@ export function hierarchyTierForLanguage(
     return 5;
   }
 
-  // Default: 'uk'
-  if (id === 'rezka-embess') return 0;
+  // Default: 'uk' (HDRezka #1..#4 -> UAKino -> stable global streams)
+  if (id === 'rezka-kinogram' || id === 'rezka-namy') return 0;
   if (isRezka) return 1;
   if (isUa) return 2;
   if (s.langs?.includes('UA')) return 3;
@@ -842,8 +844,8 @@ export function buildServers(
 
   const servers: StreamServer[] = [];
 
-  // 1. Primary HDRezka mirrors
-  const rezkaPrimaryIds = ['rezka-embess', 'rezka-namy', 'rezka-kinogram', 'rezka-delivembd'];
+  // 1. Primary HDRezka mirrors (fastest verified CDN mirrors first)
+  const rezkaPrimaryIds = ['rezka-kinogram', 'rezka-namy', 'rezka-embess', 'rezka-delivembd'];
   for (const rId of rezkaPrimaryIds) {
     const def = PROVIDERS.find((p) => p.id === rId);
     if (!def) continue;

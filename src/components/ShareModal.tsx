@@ -40,6 +40,8 @@ export const ShareModal: React.FC<ShareModalProps> = ({ media, isOpen, onClose }
   const [connectedDevices, setConnectedDevices] = useState<ConnectedDevice[]>([]);
   const firstBtnRef = useRef<HTMLButtonElement>(null);
   const modalRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   const myFriendId = authSyncService.getPersonalFriendId();
   const canNativeShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
@@ -63,7 +65,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ media, isOpen, onClose }
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' || e.key === 'Backspace' || e.keyCode === 27 || e.keyCode === 4) {
-        onClose();
+        onCloseRef.current();
       }
     };
 
@@ -72,7 +74,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ media, isOpen, onClose }
       clearTimeout(t);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isOpen, onClose]);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { 
   X, Play, Heart, Download, Check, Wifi, HardDrive, 
   Layers, Clock, Copy, Sparkles, Globe, Youtube, Loader2, Users, ExternalLink,
-  ChevronLeft, ChevronRight, Share2, Sliders
+  ChevronLeft, ChevronRight, Share2
 } from 'lucide-react';
 import { MediaItem, Season, Episode, MediaSource, TorrentItem } from '../types/movie';
 import { storageService, VideoQualityPref } from '../services/storage';
@@ -31,7 +31,6 @@ interface MediaModalProps {
   onToggleFavorite: (media: MediaItem) => void;
   onSelectMedia?: (media: MediaItem) => void;
   favorites?: MediaItem[];
-  onOpenDeviceSettings?: () => void;
 }
 
 export const MediaModal: React.FC<MediaModalProps> = ({
@@ -43,7 +42,6 @@ export const MediaModal: React.FC<MediaModalProps> = ({
   onToggleFavorite,
   onSelectMedia,
   favorites = [],
-  onOpenDeviceSettings,
 }) => {
   const { language, t, tg, title } = useLanguage();
   const overview = useOverview(media);
@@ -180,17 +178,20 @@ export const MediaModal: React.FC<MediaModalProps> = ({
     };
   }, [media, selectedEpisode, language]);
 
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   // Handle remote control Escape / Back key inside Modal
   useEffect(() => {
     if (!media || isSuspended) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [media, isSuspended, onClose]);
+  }, [media, isSuspended]);
 
   // Load similar movies & recommendations based on genre, plot, director and cast
   useEffect(() => {
@@ -400,19 +401,6 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                 <Share2 className="w-4 h-4 shrink-0 text-blue-400" />
                 <span>Поділитися</span>
               </button>
-
-              {onOpenDeviceSettings && (
-                <button
-                  type="button"
-                  onClick={onOpenDeviceSettings}
-                  tabIndex={0}
-                  className="px-3 py-2.5 rounded-xl border font-bold text-xs flex items-center gap-1.5 transition-all shrink-0 tv-btn-focus focus:outline-none bg-black/60 hover:bg-cyan-600 text-cyan-300 hover:text-white border-white/20 hover:border-cyan-400"
-                  title="Налаштування пристрою, пульта та плеєра"
-                >
-                  <Sliders className="w-4 h-4 shrink-0" />
-                  <span className="hidden sm:inline">Пристрій</span>
-                </button>
-              )}
 
               <RatingFeedback media={media} size="md" />
             </div>

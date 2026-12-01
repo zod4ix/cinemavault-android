@@ -49,7 +49,6 @@ import {
 import { selfHealService, SelfHealingBoundary } from './services/selfHeal';
 import { initSpatialNavigation } from './services/spatialNav';
 import { reportDeviceTelemetry } from './services/telemetry';
-import { DeviceSettingsModal } from './components/DeviceSettingsModal';
 import {
   syncDocumentProfileAttributes,
   isTvOrProjectorRemoteMode,
@@ -88,7 +87,6 @@ const MainAppContent: React.FC = () => {
   const [isDonateOpen, setIsDonateOpen] = useState<boolean>(false);
   const [isAuthOpen, setIsAuthOpen] = useState<boolean>(false);
   const [isUpdateOpen, setIsUpdateOpen] = useState<boolean>(false);
-  const [isDeviceSettingsOpen, setIsDeviceSettingsOpen] = useState<boolean>(false);
   const [friendRecommendation, setFriendRecommendation] = useState<{
     senderId: string;
     senderName: string;
@@ -109,7 +107,6 @@ const MainAppContent: React.FC = () => {
 
   const [authProfile, setAuthProfile] = useState<UserProfile | null>(authSyncService.getProfile());
   const [novelties, setNovelties] = useState<MediaItem[]>([]);
-  const [heroIndex, setHeroIndex] = useState<number>(0);
 
   const [selectedMedia, setSelectedMedia] = useState<MediaItem | null>(null);
   const [activePlayback, setActivePlayback] = useState<{
@@ -121,6 +118,12 @@ const MainAppContent: React.FC = () => {
 
   const [favorites, setFavorites] = useState<MediaItem[]>([]);
   const [history, setHistory] = useState<PlaybackProgress[]>([]);
+  const favoriteIdsSet = useMemo(() => new Set(favorites.map((f) => f.id.toString())), [favorites]);
+  const closeMediaModal = useCallback(() => setSelectedMedia(null), []);
+  const closeDonateModal = useCallback(() => setIsDonateOpen(false), []);
+  const closeAuthModal = useCallback(() => setIsAuthOpen(false), []);
+  const closeUpdateModal = useCallback(() => setIsUpdateOpen(false), []);
+  const closePlayerModal = useCallback(() => setActivePlayback(null), []);
   const latestSearchReqRef = useRef<number>(0);
   const infiniteSentinelRef = useRef<HTMLDivElement>(null);
   const hasAutoPromptedUpdateRef = useRef<boolean>(false);
@@ -186,10 +189,6 @@ const MainAppContent: React.FC = () => {
         setActivePlayback(null);
         return true;
       }
-      if (isDeviceSettingsOpen) {
-        setIsDeviceSettingsOpen(false);
-        return true;
-      }
       if (selectedMedia) {
         setSelectedMedia(null);
         return true;
@@ -229,7 +228,6 @@ const MainAppContent: React.FC = () => {
     };
   }, [
     activePlayback,
-    isDeviceSettingsOpen,
     selectedMedia,
     isUpdateOpen,
     isDonateOpen,
@@ -681,7 +679,6 @@ const MainAppContent: React.FC = () => {
         }}
         onOpenUpdate={() => setIsUpdateOpen(true)}
         hasAppUpdate={Boolean(updateInfo?.hasUpdate)}
-        onOpenDeviceSettings={() => setIsDeviceSettingsOpen(true)}
         focusTrigger={searchFocusTrigger}
       />
 
@@ -846,13 +843,10 @@ const MainAppContent: React.FC = () => {
             {/* Hero Carousel Banner */}
             <HeroBanner
               items={heroCarouselItems}
-              currentIndex={heroIndex}
-              onIndexChange={setHeroIndex}
+              paused={Boolean(selectedMedia || activePlayback || isAuthOpen || isDonateOpen || isUpdateOpen)}
               onPlay={handlePlayMedia}
               onOpenDetails={setSelectedMedia}
-              isFavorite={favorites.some(
-                (f) => f.id.toString() === (heroCarouselItems[heroIndex]?.id || '')
-              )}
+              favoriteIds={favoriteIdsSet}
               onToggleFavorite={handleToggleFavorite}
             />
 
@@ -1128,10 +1122,9 @@ const MainAppContent: React.FC = () => {
       <MediaModal
         media={selectedMedia}
         isSuspended={Boolean(activePlayback)}
-        onClose={() => setSelectedMedia(null)}
+        onClose={closeMediaModal}
         onSelectMedia={(item) => setSelectedMedia(item)}
         favorites={favorites}
-        onOpenDeviceSettings={() => setIsDeviceSettingsOpen(true)}
         onPlayOnline={(media, src, ep, q) => {
           setSelectedMedia(media);
           setActivePlayback({
@@ -1173,19 +1166,19 @@ const MainAppContent: React.FC = () => {
           }
           initialQuality={activePlayback.quality}
           magnet={activePlayback.source.magnet}
-          onClose={() => setActivePlayback(null)}
+          onClose={closePlayerModal}
           episodeId={activePlayback.episode?.id}
           seasonNumber={activePlayback.episode?.seasonNumber}
           episodeNumber={activePlayback.episode?.episodeNumber}
         />
       )}
 
-      <DonateModal isOpen={isDonateOpen} onClose={() => setIsDonateOpen(false)} />
+      <DonateModal isOpen={isDonateOpen} onClose={closeDonateModal} />
 
       {/* Cloud Profile & Cross-Device Sync Modal */}
       <AuthModal
         isOpen={isAuthOpen}
-        onClose={() => setIsAuthOpen(false)}
+        onClose={closeAuthModal}
         onDataSync={() => {
           setFavorites(storageService.getFavorites());
           setHistory(storageService.getHistory());
@@ -1292,16 +1285,10 @@ const MainAppContent: React.FC = () => {
       {/* GitHub Auto-Updater & Self-Healing Modal */}
       <UpdateModal
         isOpen={isUpdateOpen}
-        onClose={() => setIsUpdateOpen(false)}
+        onClose={closeUpdateModal}
         updateInfo={updateInfo}
         onRefreshCheck={runUpdateCheck}
         onRegenerateApp={refreshCatalogAndUserData}
-      />
-
-      {/* Device / Remote / Projector Profile Settings Modal */}
-      <DeviceSettingsModal
-        isOpen={isDeviceSettingsOpen}
-        onClose={() => setIsDeviceSettingsOpen(false)}
       />
     </div>
   );

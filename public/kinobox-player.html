@@ -106,8 +106,10 @@
         if (title) qParts.push('title=' + encodeURIComponent(title));
         if (qParts.length === 0) return Promise.resolve([]);
 
-        return fetch('https://api.kinobox.tv/api/players?' + qParts.join('&'))
-          .then(function (r) { return r.json(); })
+        var ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        var tm = ctrl ? setTimeout(function () { ctrl.abort(); }, 750) : null;
+        return fetch('https://api.kinobox.tv/api/players?' + qParts.join('&'), ctrl ? { signal: ctrl.signal } : {})
+          .then(function (r) { if (tm) clearTimeout(tm); return r.json(); })
           .then(function (data) {
             var list = Array.isArray(data) ? data : (data && Array.isArray(data.data) ? data.data : []);
             var ashdiUrls = [];
@@ -125,7 +127,7 @@
             }
             return ashdiUrls.concat(otherUaUrls);
           })
-          .catch(function () { return []; });
+          .catch(function () { if (tm) clearTimeout(tm); return []; });
       }
 
       resolveImdbFast().then(function (resolvedImdb) {
@@ -196,7 +198,7 @@
           }
 
           if (imdb) {
-            var order = ['api.embess.ws', 'api.namy.ws', 'api.kinogram.best', 'api.delivembd.ws'];
+            var order = ['api.kinogram.best', 'api.namy.ws', 'api.embess.ws', 'api.delivembd.ws'];
             for (var i = 0; i < order.length; i++) {
               var u = 'https://' + order[i] + '/embed/imdb/' + imdb + seQuery;
               if (candidates.indexOf(u) === -1) candidates.push(u);

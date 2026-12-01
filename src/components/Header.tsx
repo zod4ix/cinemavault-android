@@ -12,7 +12,6 @@ import {
   Cloud,
   Tv,
   ShieldCheck,
-  Sliders,
 } from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext';
 import { LANGUAGES, SupportedLanguage } from '../i18n/translations';
@@ -41,7 +40,6 @@ interface HeaderProps {
   onOpenSports?: () => void;
   onOpenUpdate?: () => void;
   hasAppUpdate?: boolean;
-  onOpenDeviceSettings?: () => void;
 }
 
 const COMMIT_DELAY_MS = 260;
@@ -66,7 +64,6 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenSports,
   onOpenUpdate,
   hasAppUpdate = false,
-  onOpenDeviceSettings,
 }) => {
   const { language, setLanguage, t, tg, title } = useLanguage();
   const [showLangMenu, setShowLangMenu] = useState<boolean>(false);
@@ -443,19 +440,6 @@ export const Header: React.FC<HeaderProps> = ({
                 {hasAppUpdate && (
                   <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-500" />
                 )}
-              </button>
-            )}
-
-            {/* Device & Remote / Projector Control Profile Button */}
-            {onOpenDeviceSettings && (
-              <button
-                onClick={onOpenDeviceSettings}
-                tabIndex={0}
-                className="relative p-1.5 sm:p-2.5 rounded-xl border border-white/10 bg-white/5 hover:bg-white/10 text-cyan-400 hover:text-cyan-300 transition-all flex items-center justify-center shrink-0 tv-btn-focus focus:outline-none"
-                title="Режим пристрою (Проєктор / Smart TV / Пульт / Сенсор / ПК)"
-                aria-label="Налаштування пристрою та пульта"
-              >
-                <Sliders className="w-4 h-4 sm:w-5 sm:h-5" />
               </button>
             )}
 

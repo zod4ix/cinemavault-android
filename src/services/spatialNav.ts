@@ -36,14 +36,23 @@ export function isElementVisible(el: HTMLElement): boolean {
 }
 
 let currentHighlightedEl: HTMLElement | null = null;
+let lastFocusedCoords: { cx: number; cy: number; scope: Element | Document } | null = null;
 
 export function highlightFocusableElement(el: HTMLElement | null) {
   if (currentHighlightedEl && currentHighlightedEl !== el) {
     currentHighlightedEl.removeAttribute('data-cinema-focused');
   }
   currentHighlightedEl = el;
-  if (el) {
+  if (el && el.isConnected) {
     el.setAttribute('data-cinema-focused', 'true');
+    const r = el.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) {
+      lastFocusedCoords = {
+        cx: r.left + r.width / 2,
+        cy: r.top + r.height / 2,
+        scope: el.closest('[data-modal-scope="true"]') || document,
+      };
+    }
   }
 }
 
@@ -311,6 +320,7 @@ function isDpadCandidate(el: HTMLElement): boolean {
 export function initSpatialNavigation(): () => void {
   let lastVertDpadTime = 0;
   let lastHorizDpadTime = 0;
+  let lastDpadInteractionTime = 0;
   let lastNativeClickTime = 0;
   let lastClickedElement: HTMLElement | null = null;
 
@@ -366,6 +376,7 @@ export function initSpatialNavigation(): () => void {
     }
 
     const now = Date.now();
+    lastDpadInteractionTime = now;
     const isVert = key === 'ArrowUp' || key === 'ArrowDown';
     if (isVert) {
       if (now - lastVertDpadTime < 85) return true;
@@ -420,19 +431,38 @@ export function initSpatialNavigation(): () => void {
       }
     }
 
-    // If nothing is focused inside current scope (or an iframe / body has focus), focus first visible candidate
+    // If nothing is focused inside current scope (or focus element temporarily unmounted), restore nearest item in scope instead of resetting to #1
     if (
       !active ||
+      !active.isConnected ||
       active === document.body ||
       active.tagName === 'IFRAME' ||
       !scopeRoot.contains(active) ||
       !isElementVisible(active)
     ) {
-      const visibleFirst = candidates.find(isHorizontallyInContainerView) || candidates[0];
-      highlightFocusableElement(visibleFirst);
-      visibleFirst.focus({ preventScroll: true });
-      scrollElementIntoViewSafe(visibleFirst);
-      return true;
+      let anchor: HTMLElement | null = null;
+      if (lastFocusedCoords && lastFocusedCoords.scope === scopeRoot) {
+        let bestDist = Infinity;
+        for (const el of candidates) {
+          const r = el.getBoundingClientRect();
+          const d = Math.hypot(
+            r.left + r.width / 2 - lastFocusedCoords.cx,
+            r.top + r.height / 2 - lastFocusedCoords.cy
+          );
+          if (d < bestDist) {
+            bestDist = d;
+            anchor = el;
+          }
+        }
+      }
+      if (!anchor) {
+        const visibleFirst = candidates.find(isHorizontallyInContainerView) || candidates[0];
+        highlightFocusableElement(visibleFirst);
+        visibleFirst.focus({ preventScroll: true });
+        scrollElementIntoViewSafe(visibleFirst);
+        return true;
+      }
+      active = anchor;
     }
 
     const curRect = active.getBoundingClientRect();
@@ -974,12 +1004,19 @@ export function initSpatialNavigation(): () => void {
     window.scrollBy({ top: -vScroll * 160, left: 0, behavior: 'smooth' });
   };
 
-  // Standard DOM pointermove also highlights focusable elements under a desktop/USB mouse
+  // Standard DOM pointermove also highlights focusable elements under a desktop/USB mouse (ignoring stray jitter during D-Pad use)
   let lastDomMove = 0;
+  let lastPointerX = -1;
+  let lastPointerY = -1;
   const handlePointerMove = (e: PointerEvent) => {
     if (e.pointerType !== 'mouse') return;
     const now = Date.now();
+    if (now - lastDpadInteractionTime < 420) return;
     if (now - lastDomMove < 35) return;
+    const moved = Math.hypot(e.clientX - lastPointerX, e.clientY - lastPointerY);
+    if (lastPointerX >= 0 && moved < 6) return;
+    lastPointerX = e.clientX;
+    lastPointerY = e.clientY;
     lastDomMove = now;
 
     const active = document.activeElement as HTMLElement | null;

@@ -51,7 +51,7 @@ import {
   ExtractedStreamResult,
 } from '../services/streamExtractor';
 import { useLanguage } from '../i18n/LanguageContext';
-import { shouldUseNativeExoPlayer, isTvOrProjectorRemoteMode } from '../services/deviceProfile';
+import { shouldUseNativeExoPlayer } from '../services/deviceProfile';
 
 declare global {
   interface Window {
@@ -148,11 +148,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const settingsBtnRef = useRef<HTMLButtonElement>(null);
   const torrentsBtnRef = useRef<HTMLButtonElement>(null);
   const episodesBtnRef = useRef<HTMLButtonElement>(null);
+  const cursorBtnRef = useRef<HTMLButtonElement>(null);
   const seekBarRef = useRef<HTMLDivElement>(null);
   const bottomPlayBtnRef = useRef<HTMLButtonElement>(null);
   const serversRowRef = useRef<HTMLDivElement>(null);
   const modalBoxRef = useRef<HTMLDivElement>(null);
   const hlsRef = useRef<Hls | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const gainNodeRef = useRef<GainNode | null>(null);
+  const mediaSourceRef = useRef<MediaElementAudioSourceNode | null>(null);
+  const userSelectedAudioTrackRef = useRef<number | null>(null);
+  const preferredStreamLangRef = useRef<string>(language);
 
   const isSeries = media.mediaType === 'tv' || media.mediaType === 'anime';
   const [activeSeason, setActiveSeason] = useState<number>(initialSeason || 1);
@@ -367,7 +373,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
     const firstEmbed = availableServers.find((s) => s.mode === 'embed');
     if (firstEmbed) return firstEmbed.id;
-    return availableServers[0]?.id || 'rezka-embess';
+    return availableServers[0]?.id || 'rezka-kinogram';
   };
 
   const [selectedServerId, setSelectedServerId] = useState<string>(getInitialServerId);
@@ -1022,6 +1028,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
     setIframeLoading(true);
     setHlsLevels([]);
+    userSelectedAudioTrackRef.current = null;
     if (Hls.isSupported() && streamToPlay.includes('.m3u8')) {
       if (hlsRef.current) hlsRef.current.destroy();
       const hls = new Hls({
@@ -1036,42 +1043,76 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         highBufferWatchdogPeriod: 1,
         nudgeOffset: 0.1,
         nudgeMaxRetry: 3,
-        manifestLoadingTimeOut: 5500,
-        levelLoadingTimeOut: 5500,
-        fragLoadingTimeOut: 10000,
+        manifestLoadingTimeOut: 4500,
+        levelLoadingTimeOut: 4500,
+        fragLoadingTimeOut: 7000,
       });
       hlsRef.current = hls;
       hls.loadSource(streamToPlay);
       hls.attachMedia(video);
 
+      let hasStartedPlayback = false;
+      let networkRetryCount = 0;
+      let mediaRetryCount = 0;
+
+      const onVideoPlaying = () => {
+        hasStartedPlayback = true;
+        setIframeLoading(false);
+      };
+      video.addEventListener('playing', onVideoPlaying);
+
+      // Watchdog: if direct HLS stalls on startup > 4s, switch cleanly to the working in-browser embed!
+      const startupWatchdog = setTimeout(() => {
+        if (isCleanedUp || hasStartedPlayback) return;
+        if (video.currentTime === 0 && video.readyState < 2) {
+          if (isDirectHlsActive && activeServer.mode === 'embed') {
+            setForceWebEmbed(true);
+          } else {
+            switchToNextWorkingServerRef.current('⚡ Швидке перемикання на запасний потік...', false);
+          }
+        }
+      }, 4000);
+
+      const matchesHlsLang = (track: any, code: string): boolean => {
+        const l = String(track?.lang || '').toLowerCase();
+        const n = String(track?.name || '').toLowerCase();
+        if (code === 'uk' || code === 'ua') return l === 'uk' || l === 'ukr' || /^ukr/.test(n) || n.includes('укр');
+        if (code === 'en') return l === 'en' || l === 'eng' || /^eng/.test(n) || n.includes('eng') || n.includes('orig');
+        if (code === 'pl') return l === 'pl' || l === 'pol' || /^pol/.test(n) || n.includes('pol') || n.includes('lektor');
+        if (code === 'es') return l === 'es' || l === 'spa' || /^esp|^spa/.test(n) || n.includes('latino') || n.includes('castellano');
+        if (code === 'ru') return l === 'ru' || l === 'rus' || /^rus/.test(n) || n.includes('рус');
+        return false;
+      };
+
       const resolveHlsAudioTrackIndex = (): number => {
         const hlsTracks = hls.audioTracks || [];
         if (hlsTracks.length === 0) return -1;
 
-        const targetCode = language.toLowerCase(); // 'uk' | 'en' | 'pl' | 'es' | 'ru'
-        const matchesHlsLang = (track: any, code: string): boolean => {
-          const l = String(track?.lang || '').toLowerCase();
-          const n = String(track?.name || '').toLowerCase();
-          if (code === 'uk') return l === 'uk' || l === 'ukr' || /^ukr/.test(n) || n.includes('укр');
-          if (code === 'en') return l === 'en' || l === 'eng' || /^eng/.test(n) || n.includes('eng');
-          if (code === 'pl') return l === 'pl' || l === 'pol' || /^pol/.test(n) || n.includes('pol');
-          if (code === 'es') return l === 'es' || l === 'spa' || /^esp|^spa/.test(n);
-          if (code === 'ru') return l === 'ru' || l === 'rus' || /^rus/.test(n) || n.includes('рус');
-          return false;
-        };
+        if (
+          userSelectedAudioTrackRef.current !== null &&
+          userSelectedAudioTrackRef.current >= 0 &&
+          userSelectedAudioTrackRef.current < hlsTracks.length
+        ) {
+          return userSelectedAudioTrackRef.current;
+        }
 
-        const prefIdx = isDirectHlsActive && curExtracted ? curExtracted.preferredAudioIndex : -1;
+        const targetCode = (preferredStreamLangRef.current || language).toLowerCase();
+        const prefIdx =
+          isDirectHlsActive && curExtracted && targetCode === language.toLowerCase()
+            ? curExtracted.preferredAudioIndex
+            : -1;
 
-        // 1. Try matching by embedded VenomPlayer track index in NAME (e.g. "ukr17" -> 17)
         if (prefIdx >= 0) {
           const byNum = hlsTracks.findIndex((t: any) => {
             const m = String(t?.name || '').match(/(\d+)$/);
             return m && Number(m[1]) === prefIdx;
           });
-          if (byNum >= 0 && (!hlsTracks[byNum]?.lang || matchesHlsLang(hlsTracks[byNum], targetCode) || targetCode === 'pl' || targetCode === 'es')) {
+          if (
+            byNum >= 0 &&
+            (!hlsTracks[byNum]?.lang || matchesHlsLang(hlsTracks[byNum], targetCode) || targetCode === 'pl' || targetCode === 'es')
+          ) {
             return byNum;
           }
-          // 2. Direct positional index only if HLS track language does NOT conflict with targetCode
           if (prefIdx < hlsTracks.length) {
             const cand = hlsTracks[prefIdx];
             const candLang = String(cand?.lang || '').toLowerCase();
@@ -1081,11 +1122,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           }
         }
 
-        // 3. Fallback: match directly by #EXT-X-MEDIA LANGUAGE="uk" / "en" / "pl" / "es" / "ru"
         const byLang = hlsTracks.findIndex((t: any) => matchesHlsLang(t, targetCode));
         if (byLang >= 0) return byLang;
 
-        // 4. For PL/ES on RU/UA mirrors, prefer English original over Russian if PL/ES is unavailable
         if (targetCode === 'pl' || targetCode === 'es') {
           const enFallback = hlsTracks.findIndex((t: any) => matchesHlsLang(t, 'en'));
           if (enFallback >= 0) return enFallback;
@@ -1096,24 +1135,34 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       const applyPrefAudio = () => {
         const chosenIdx = resolveHlsAudioTrackIndex();
-        if (chosenIdx >= 0 && hls.audioTracks && chosenIdx < hls.audioTracks.length) {
+        const tracks = hls.audioTracks || [];
+        const finalIdx = chosenIdx >= 0 && chosenIdx < tracks.length ? chosenIdx : hls.audioTrack;
+        if (chosenIdx >= 0 && chosenIdx < tracks.length && hls.audioTrack !== chosenIdx) {
           hls.audioTrack = chosenIdx;
-          if (isDirectHlsActive && curExtracted?.audioTracks?.length) {
-            setIframeVoices(
-              curExtracted.audioTracks.map((a) => {
-                const hlsIdx = hls.audioTracks.findIndex((t: any) => {
-                  const m = String(t?.name || '').match(/(\d+)$/);
-                  return m && Number(m[1]) === a.index;
-                });
-                const actualIdx = hlsIdx >= 0 ? hlsIdx : a.index;
-                return {
-                  index: actualIdx,
-                  label: a.name,
-                  active: actualIdx === chosenIdx,
-                };
-              })
-            );
-          }
+        }
+        if (isDirectHlsActive && curExtracted?.audioTracks?.length) {
+          setIframeVoices(
+            curExtracted.audioTracks.map((a) => {
+              const hlsIdx = tracks.findIndex((t: any) => {
+                const m = String(t?.name || '').match(/(\d+)$/);
+                return m && Number(m[1]) === a.index;
+              });
+              const actualIdx = hlsIdx >= 0 ? hlsIdx : a.index;
+              return {
+                index: actualIdx,
+                label: a.name,
+                active: actualIdx === finalIdx,
+              };
+            })
+          );
+        } else if (tracks.length > 0) {
+          setIframeVoices(
+            tracks.map((t: any, idx: number) => ({
+              index: idx,
+              label: t.name || (t.lang ? t.lang.toUpperCase() : `Доріжка ${idx + 1}`),
+              active: idx === finalIdx,
+            }))
+          );
         }
       };
 
@@ -1129,6 +1178,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         );
         const qPref = preferredQualityRef.current;
         if (qPref === 'auto') {
+          hls.nextLevel = -1;
           hls.currentLevel = -1;
           return;
         }
@@ -1143,7 +1193,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             bestLevel = idx;
           }
         });
-        if (bestLevel >= 0) hls.currentLevel = bestLevel;
+        if (bestLevel >= 0) {
+          hls.nextLevel = bestLevel;
+          hls.currentLevel = bestLevel;
+        }
       };
 
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
@@ -1158,14 +1211,40 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       });
       hls.on(Hls.Events.ERROR, (_ev, data) => {
         if (!data.fatal) return;
-        if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+        const httpCode = Number(data?.response?.code || 0);
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetryCount < 2) {
+          mediaRetryCount++;
           hls.recoverMediaError();
-        } else if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          return;
+        }
+        if (
+          data.type === Hls.ErrorTypes.NETWORK_ERROR &&
+          networkRetryCount < 1 &&
+          httpCode !== 403 &&
+          httpCode !== 404 &&
+          httpCode !== 410
+        ) {
+          networkRetryCount++;
           hls.startLoad();
-        } else if (isDirectHlsActive && activeServer.mode === 'embed') {
+          return;
+        }
+        clearTimeout(startupWatchdog);
+        if (isDirectHlsActive && activeServer.mode === 'embed') {
           setForceWebEmbed(true);
+        } else {
+          switchToNextWorkingServerRef.current('⚡ Автоперехід на стабільний потік...', false);
         }
       });
+
+      return () => {
+        isCleanedUp = true;
+        clearTimeout(startupWatchdog);
+        video.removeEventListener('playing', onVideoPlaying);
+        if (hlsRef.current) {
+          hlsRef.current.destroy();
+          hlsRef.current = null;
+        }
+      };
     } else {
       video.src = streamToPlay;
       setIframeLoading(false);
@@ -1454,11 +1533,44 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setShowControls(true);
     if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
     controlsTimeoutRef.current = setTimeout(() => {
-      if (isPlaying && activeMenu === 'none') {
+      if (isPlaying && activeMenu === 'none' && !isVirtualCursorActive) {
         setShowControls(false);
       }
-    }, 3800);
-  }, [isPlaying, activeMenu]);
+    }, 3200);
+  }, [isPlaying, activeMenu, isVirtualCursorActive]);
+
+  // Automatically hide controls & cursor overlays after 3.2s of uninterrupted playback
+  useEffect(() => {
+    if (!showControls || !isPlaying || activeMenu !== 'none' || isVirtualCursorActive) return;
+    if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
+    controlsTimeoutRef.current = setTimeout(() => {
+      setShowControls(false);
+    }, 3200);
+    return () => {
+      if (controlsTimeoutRef.current) clearTimeout(controlsTimeoutRef.current);
+    };
+  }, [showControls, isPlaying, activeMenu, isVirtualCursorActive]);
+
+  // Auto-hide idle virtual cursor during playback if unused for 12s so nothing lingers on screen
+  useEffect(() => {
+    if (!isVirtualCursorActive || !isPlaying || activeMenu !== 'none') return;
+    const tId = setTimeout(() => {
+      setIsVirtualCursorActive(false);
+      setShowControls(false);
+    }, 12000);
+    return () => clearTimeout(tId);
+  }, [isVirtualCursorActive, isPlaying, activeMenu, virtualCursorPos]);
+
+  // Cleanup Web Audio GainNode context on unmount
+  useEffect(() => {
+    return () => {
+      try {
+        audioCtxRef.current?.close();
+      } catch {
+        // ignore
+      }
+    };
+  }, []);
 
   // Modern Player Rapid Seek Accumulator (+10 / -10s steps with visual HUD badge)
   const seekAccumulatorRef = useRef<{
@@ -1547,9 +1659,66 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     showOsd(labels[mode] || '📐 Формат змінено');
   };
 
+  const switchHlsAudioLang = useCallback(
+    (code: 'uk' | 'en' | 'pl' | 'es' | 'ru'): boolean => {
+      preferredStreamLangRef.current = code === 'uk' ? 'uk' : code;
+      const hls = hlsRef.current;
+      if (!hls || !hls.audioTracks || hls.audioTracks.length === 0) return false;
+      const tracks = hls.audioTracks;
+      const matchesCode = (t: any) => {
+        const l = String(t?.lang || '').toLowerCase();
+        const n = String(t?.name || '').toLowerCase();
+        if (code === 'uk') return l === 'uk' || l === 'ukr' || /^ukr/.test(n) || n.includes('укр');
+        if (code === 'en') return l === 'en' || l === 'eng' || /^eng/.test(n) || n.includes('eng') || n.includes('orig');
+        if (code === 'pl') return l === 'pl' || l === 'pol' || /^pol/.test(n) || n.includes('pol');
+        if (code === 'es') return l === 'es' || l === 'spa' || /^esp|^spa/.test(n) || n.includes('latino');
+        if (code === 'ru') return l === 'ru' || l === 'rus' || /^rus/.test(n) || n.includes('рус');
+        return false;
+      };
+      const foundIdx = tracks.findIndex(matchesCode);
+      if (foundIdx >= 0) {
+        userSelectedAudioTrackRef.current = foundIdx;
+        hls.audioTrack = foundIdx;
+        setIframeVoices((prev) =>
+          prev.map((item) => ({ ...item, active: item.index === foundIdx }))
+        );
+        return true;
+      }
+      return false;
+    },
+    []
+  );
+
   const applyAudioBoost = (gain: number) => {
     setAudioBoostLevel(gain);
     sendIframeCommand('setAudioBoost', { gain });
+    try {
+      const video = videoRef.current;
+      if (video) {
+        if (!audioCtxRef.current && gain !== 1.0) {
+          const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+          if (AudioCtx) {
+            const ctx = new AudioCtx();
+            const src = ctx.createMediaElementSource(video);
+            const gNode = ctx.createGain();
+            gNode.gain.value = gain;
+            src.connect(gNode);
+            gNode.connect(ctx.destination);
+            audioCtxRef.current = ctx;
+            mediaSourceRef.current = src;
+            gainNodeRef.current = gNode;
+          }
+        }
+        if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+          audioCtxRef.current.resume().catch(() => {});
+        }
+        if (gainNodeRef.current) {
+          gainNodeRef.current.gain.value = gain;
+        }
+      }
+    } catch {
+      // ignore if CORS-restricted stream prevents Web Audio graph
+    }
     showOsd(`🔊 Підсилення звуку: ${Math.round(gain * 100)}%`);
   };
 
@@ -1661,6 +1830,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         }
         if (key === 'ArrowUp' || key === 'ArrowDown') {
           resetControlsTimeout();
+          setTimeout(() => {
+            (audioBtnRef.current || cursorBtnRef.current)?.focus({ preventScroll: true });
+          }, 40);
           return true;
         }
       } else {
@@ -1737,43 +1909,51 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => window.removeEventListener('cinema-dpad-activity', onDpadActivity);
   }, [resetControlsTimeout]);
 
-  // Keyboard navigation & remote control back handler
-  useEffect(() => {
-    const handlePlayerBack = () => {
-      // 1. Turn off virtual cursor if active
-      if (isVirtualCursorActive) {
-        setIsVirtualCursorActive(false);
-        showOsd('🖱️ Курсор пульта вимкнено');
-        return true;
-      }
-      // 2. Close any open settings/audio/quality menu
-      if (activeMenu !== 'none') {
-        setActiveMenu('none');
-        return true;
-      }
-      // 3. If controls are showing on TV/Remote mode, hide controls cleanly; on Touch/Desktop exit fullscreen/player
-      if (showControls && isTvOrProjectorRemoteMode()) {
-        setShowControls(false);
-        return true;
-      }
-      // 4. If in Fullscreen or Landscape mode or HTML5 fullscreen, exit fullscreen!
-      if (isFullscreen || isLandscapeLocked || document.fullscreenElement) {
-        setIsFullscreen(false);
-        setIsLandscapeLocked(false);
-        if (document.fullscreenElement) {
-          document.exitFullscreen().catch(() => {});
-        }
-        if (window.AndroidCinemaBridge?.setPlayerFullscreen) {
-          window.AndroidCinemaBridge.setPlayerFullscreen(false);
-        }
-        showOsd('Вихід з повного екрану');
-        return true;
-      }
-      // 5. Return to movie menu (MediaModal)
-      onClose();
+  // Keyboard navigation & remote control back handler:
+  // 1) Back turns off Cursor -> 2) closes submenu -> 3) opens browser controls if hidden -> 4) exits fullscreen / returns to MediaModal
+  const handlePlayerBack = useCallback(() => {
+    if (isVirtualCursorActive) {
+      setIsVirtualCursorActive(false);
+      setTimeout(() => cursorBtnRef.current?.focus({ preventScroll: true }), 40);
+      showOsd('🖱️ Курсор пульта вимкнено');
       return true;
-    };
+    }
+    if (activeMenu !== 'none') {
+      setActiveMenu('none');
+      return true;
+    }
+    if (!showControls) {
+      setShowControls(true);
+      resetControlsTimeout();
+      setTimeout(() => (audioBtnRef.current || cursorBtnRef.current)?.focus({ preventScroll: true }), 50);
+      return true;
+    }
+    if (isFullscreen || isLandscapeLocked || document.fullscreenElement) {
+      setIsFullscreen(false);
+      setIsLandscapeLocked(false);
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      }
+      if (window.AndroidCinemaBridge?.setPlayerFullscreen) {
+        window.AndroidCinemaBridge.setPlayerFullscreen(false);
+      }
+      showOsd('Вихід з повного екрану');
+      return true;
+    }
+    onClose();
+    return true;
+  }, [
+    isVirtualCursorActive,
+    activeMenu,
+    showControls,
+    isFullscreen,
+    isLandscapeLocked,
+    resetControlsTimeout,
+    showOsd,
+    onClose,
+  ]);
 
+  useEffect(() => {
     window.__cinemaHandlePlayerBack = handlePlayerBack;
     (window as any).__cinemaHandleBack = handlePlayerBack;
 
@@ -1789,51 +1969,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       delete (window as any).__cinemaHandleBack;
       window.removeEventListener('message', onSubframeMessage);
     };
-  }, [
-    isVirtualCursorActive,
-    activeMenu,
-    showControls,
-    isFullscreen,
-    isLandscapeLocked,
-    showOsd,
-    onClose,
-  ]);
+  }, [handlePlayerBack]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      resetControlsTimeout();
-
       if (e.key === 'Escape' || e.key === 'Backspace') {
         if ((document.activeElement as HTMLElement)?.tagName === 'INPUT') return;
         e.preventDefault();
-        if (isVirtualCursorActive) {
-          setIsVirtualCursorActive(false);
-          showOsd('🖱️ Курсор пульта вимкнено');
-          return;
-        }
-        if (activeMenu !== 'none') {
-          setActiveMenu('none');
-          return;
-        }
-        if (showControls && isTvOrProjectorRemoteMode()) {
-          setShowControls(false);
-          return;
-        }
-        if (isFullscreen || isLandscapeLocked || document.fullscreenElement) {
-          setIsFullscreen(false);
-          setIsLandscapeLocked(false);
-          if (document.fullscreenElement) {
-            document.exitFullscreen().catch(() => {});
-          }
-          if (window.AndroidCinemaBridge?.setPlayerFullscreen) {
-            window.AndroidCinemaBridge.setPlayerFullscreen(false);
-          }
-          showOsd('Вихід з повного екрану');
-          return;
-        }
-        onClose();
+        handlePlayerBack();
         return;
       }
+
+      resetControlsTimeout();
 
       switch (e.key) {
         case 'a':
@@ -1961,7 +2108,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         : activeVoice.label;
     }
     const idLow = (activeServer?.id || '').toLowerCase();
-    if (idLow === 'rezka-embess') return '🇺🇦 HDRezka #1';
+    if (idLow === 'rezka-kinogram') return '🇺🇦 HDRezka #1';
     if (idLow.startsWith('rezka-')) return '🎬 HDRezka UA';
     if (idLow.includes('ashdi')) return '🇺🇦 UAKino';
     if (idLow.includes('kinobox')) return '🇺🇦 Multi UA';
@@ -2010,7 +2157,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       data-cinema-player-fullscreen="true"
       onMouseMove={resetControlsTimeout}
       onClick={resetControlsTimeout}
-      className="fixed inset-0 z-50 bg-black flex flex-col select-none overflow-hidden"
+      className={`fixed inset-0 z-50 bg-black flex flex-col select-none overflow-hidden ${
+        !showControls && !isVirtualCursorActive ? 'cursor-none' : ''
+      }`}
     >
       {/* ========================================================
           DEDICATED TV REMOTE & MOUSE TOP CONTROL BAR
@@ -2192,6 +2341,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
               {/* 7. Virtual Remote Mouse Cursor Toggle */}
               <button
+                ref={cursorBtnRef}
                 type="button"
                 onClick={() => {
                   const next = !isVirtualCursorActive;
@@ -2459,13 +2609,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                           key={`${v.index}-${v.label}`}
                           type="button"
                           onClick={() => {
+                            userSelectedAudioTrackRef.current = typeof v.index === 'number' ? v.index : null;
                             setIframeVoices((prev) =>
                               prev.map((item) => ({
                                 ...item,
                                 active: item.index === v.index && item.label === v.label,
                               }))
                             );
-                            if (hlsRef.current && typeof v.index === 'number' && v.index < (hlsRef.current.audioTracks?.length || 0)) {
+                            if (hlsRef.current && typeof v.index === 'number' && v.index >= 0 && v.index < (hlsRef.current.audioTracks?.length || 0)) {
                               hlsRef.current.audioTrack = v.index;
                             } else {
                               sendIframeCommand('selectInternalVoice', {
@@ -2512,22 +2663,25 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
                         if (lf.id === 'ua') {
                           setAudioLangFilter('ua');
-                          const uaCand =
-                            availableServers.find(
-                              (s) =>
-                                isAlive(s) &&
-                                (s.id === 'rezka-embess' ||
-                                  s.id.startsWith('rezka-') ||
-                                  s.id === 'ua-ashdi' ||
-                                  s.id.startsWith('ua-') ||
-                                  s.langs?.includes('UA'))
-                            ) ||
-                            availableServers.find(
-                              (s) => s.id.startsWith('rezka-') || s.id.startsWith('ua-') || s.langs?.includes('UA')
-                            );
-                          if (uaCand && activeServer && !activeServer.langs?.includes('UA')) {
-                            userExplicitlySelectedServerRef.current = true;
-                            setSelectedServerId(uaCand.id);
+                          const switchedHls = switchHlsAudioLang('uk');
+                          if (!switchedHls) {
+                            const uaCand =
+                              availableServers.find(
+                                (s) =>
+                                  isAlive(s) &&
+                                  (s.id === 'rezka-kinogram' ||
+                                    s.id.startsWith('rezka-') ||
+                                    s.id === 'ua-ashdi' ||
+                                    s.id.startsWith('ua-') ||
+                                    s.langs?.includes('UA'))
+                              ) ||
+                              availableServers.find(
+                                (s) => s.id.startsWith('rezka-') || s.id.startsWith('ua-') || s.langs?.includes('UA')
+                              );
+                            if (uaCand && activeServer && !activeServer.langs?.includes('UA')) {
+                              userExplicitlySelectedServerRef.current = true;
+                              setSelectedServerId(uaCand.id);
+                            }
                           }
                           sendIframeCommand('preferLanguage', { lang: 'ua' });
                           showOsd('🇺🇦 Увімкнено українську озвучку');
@@ -2535,6 +2689,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                         }
                         if (lf.id === 'en') {
                           setAudioLangFilter('en');
+                          if (switchHlsAudioLang('en')) {
+                            showOsd('🇬🇧 English Audio активовано');
+                            return;
+                          }
                           const enCand =
                             availableServers.find(
                               (s) =>
@@ -2560,6 +2718,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                         }
                         if (lf.id === 'pl') {
                           setAudioLangFilter('pl');
+                          if (switchHlsAudioLang('pl')) {
+                            showOsd('🇵🇱 Polski Audio активовано');
+                            return;
+                          }
                           const plCand =
                             availableServers.find(
                               (s) => isAlive(s) && (s.id.startsWith('pl-') || s.langs?.includes('PL'))
@@ -2574,6 +2736,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                         }
                         if (lf.id === 'es') {
                           setAudioLangFilter('es');
+                          if (switchHlsAudioLang('es')) {
+                            showOsd('🇪🇸 Español Audio активовано');
+                            return;
+                          }
                           const esCand =
                             availableServers.find(
                               (s) => isAlive(s) && (s.id.startsWith('es-') || s.langs?.includes('ES'))
@@ -2813,6 +2979,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                             });
                             if (hlsRef.current && hlsRef.current.levels.length > 0) {
                               if (res.q === 'auto') {
+                                hlsRef.current.nextLevel = -1;
                                 hlsRef.current.currentLevel = -1;
                               } else {
                                 const targetH =
@@ -2832,6 +2999,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                                     bestLevel = idx;
                                   }
                                 });
+                                hlsRef.current.nextLevel = bestLevel;
                                 hlsRef.current.currentLevel = bestLevel;
                               }
                             }
@@ -2868,7 +3036,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                         onClick={() => {
                           setPreferredQuality('auto');
                           storageService.saveSettings({ defaultQuality: 'auto' });
-                          if (hlsRef.current) hlsRef.current.currentLevel = -1;
+                          if (hlsRef.current) {
+                            hlsRef.current.nextLevel = -1;
+                            hlsRef.current.currentLevel = -1;
+                          }
                           showOsd('⚡ Автовибір якості HLS');
                         }}
                         tabIndex={0}
@@ -2885,7 +3056,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                           key={lvl.index}
                           type="button"
                           onClick={() => {
-                            if (hlsRef.current) hlsRef.current.currentLevel = lvl.index;
+                            if (hlsRef.current) {
+                              hlsRef.current.nextLevel = lvl.index;
+                              hlsRef.current.currentLevel = lvl.index;
+                            }
                             const mapped: VideoQualityPref =
                               lvl.height >= 2000
                                 ? '4K'
@@ -3491,9 +3665,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                 setDuration(videoRef.current.duration);
               }
             }}
+            onPlaying={() => {
+              setIframeLoading(false);
+              setIsPlaying(true);
+            }}
             onEnded={() => setIsPlaying(false)}
             playsInline
-            crossOrigin="anonymous"
+            crossOrigin={isDirectHlsActive ? 'anonymous' : undefined}
           >
             {isDirectHlsActive &&
               extractedDirect?.subtitles?.map((sub, idx) => (
