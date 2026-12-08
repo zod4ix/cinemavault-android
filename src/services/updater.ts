@@ -6,7 +6,7 @@ declare const __APP_RELEASE_NOTES__: string | undefined;
 export const APP_VERSION =
   typeof __APP_VERSION__ !== 'undefined' && __APP_VERSION__ ? __APP_VERSION__ : '3.8.0';
 export const GITHUB_REPO = 'zod4ix/cinemavault-android';
-export const DEFAULT_APK_URL = `https://github.com/${GITHUB_REPO}/raw/main/CinemaVault-PRO-v${APP_VERSION}.apk`;
+export const DEFAULT_APK_URL = `https://github.com/${GITHUB_REPO}/releases/download/v${APP_VERSION}/CinemaVault-PRO-v${APP_VERSION}.apk`;
 export const DEFAULT_WIN_URL = `https://github.com/${GITHUB_REPO}/releases/download/v${APP_VERSION}/CinemaVault-PRO-v${APP_VERSION}-Windows.exe`;
 export const GITHUB_RELEASE_PAGE = `https://github.com/${GITHUB_REPO}/releases/latest`;
 export const VINEGRET_PORTAL_URL = 'https://vinegret.net/prostye-poleznye-programmy-dlja-windows/';
@@ -157,7 +157,7 @@ export const updaterService = {
         const tagVer = rel.tag_name.replace(/^v/i, '').trim();
         if (tagVer) {
           latestVersion = tagVer;
-          apkDownloadUrl = `https://github.com/${GITHUB_REPO}/raw/main/CinemaVault-PRO-v${tagVer}.apk`;
+          apkDownloadUrl = `https://github.com/${GITHUB_REPO}/releases/download/v${tagVer}/CinemaVault-PRO-v${tagVer}.apk`;
           winDownloadUrl = `https://github.com/${GITHUB_REPO}/releases/download/v${tagVer}/CinemaVault-PRO-v${tagVer}-Windows.exe`;
         }
         if (rel.html_url) releasePageUrl = rel.html_url;
@@ -197,7 +197,7 @@ export const updaterService = {
         const pkgVer = pkg.version.replace(/^v/i, '').trim();
         if (isNewerVersion(latestVersion, pkgVer)) {
           latestVersion = pkgVer;
-          apkDownloadUrl = `https://github.com/${GITHUB_REPO}/raw/main/CinemaVault-PRO-v${pkgVer}.apk`;
+          apkDownloadUrl = `https://github.com/${GITHUB_REPO}/releases/download/v${pkgVer}/CinemaVault-PRO-v${pkgVer}.apk`;
           winDownloadUrl = `https://github.com/${GITHUB_REPO}/releases/download/v${pkgVer}/CinemaVault-PRO-v${pkgVer}-Windows.exe`;
           if (typeof pkg.releaseNotes === 'string' && pkg.releaseNotes.trim().length > 10) {
             releaseNotes = pkg.releaseNotes.trim();

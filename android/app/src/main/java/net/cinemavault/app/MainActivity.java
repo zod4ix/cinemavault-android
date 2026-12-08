@@ -1889,7 +1889,7 @@ public class MainActivity extends BridgeActivity {
                     // Projector has no browser installed: fall back to direct in-app APK download!
                     String ver = getAppVersionName();
                     downloadAndInstallApkInternal(
-                        "https://github.com/zod4ix/cinemavault-android/raw/main/CinemaVault-PRO-v" + ver + ".apk"
+                        "https://github.com/zod4ix/cinemavault-android/releases/download/v" + ver + "/CinemaVault-PRO-v" + ver + ".apk"
                     );
                 }
             });
