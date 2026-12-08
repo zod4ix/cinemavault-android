@@ -47,7 +47,10 @@ import {
   extractDirectStreamFromEmbedUrl,
   extractDirectStreamByImdb,
   getCachedExtractedStream,
+  getCachedAnyRezkaStream,
   isRezkaDirectMirrorUrl,
+  isDirectExtractableUrl,
+  prefetchNextEpisodeStream,
   ExtractedStreamResult,
 } from '../services/streamExtractor';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -262,7 +265,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       .then(() => {
         if (active) setServersVersion((v) => v + 1);
         if (language === 'uk' || language === 'ru') {
-          return resolveUaServer(media, activeSeason);
+          return resolveUaServer(media, activeSeason, activeEpisode);
         }
         return null;
       })
@@ -274,16 +277,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           ua &&
           !userExplicitlySelectedServerRef.current &&
           !failedServerIdsRef.current.has(ua.id) &&
-          failedServerIdsRef.current.has('rezka-embess')
+          failedServerIdsRef.current.has('rezka-kinogram')
         ) {
           setSelectedServerId(ua.id);
-          showOsd('🇺🇦 Знайдено український дубляж (UAKino • Ashdi VIP)');
+          showOsd(`🇺🇦 Знайдено український дубляж (${ua.badge || 'UAFix / UAKino'})`);
         }
       });
     return () => {
       active = false;
     };
-  }, [media, activeSeason, language, showOsd]);
+  }, [media, activeSeason, activeEpisode, language, showOsd]);
 
   // Live search torrents for this movie or episode (prioritized by active app language)
   useEffect(() => {
@@ -388,8 +391,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const [extractedDirect, setExtractedDirect] = useState<ExtractedStreamResult | null>(() => {
     const initId = getInitialServerId();
     const initSrv = availableServers.find((s) => s.id === initId) || availableServers[0];
-    if (initSrv?.mode === 'embed' && isRezkaDirectMirrorUrl(initSrv.url)) {
-      return getCachedExtractedStream(initSrv.url, initialSeason || 1, initialEpisode || 1, language);
+    if (initSrv?.mode === 'embed' && isDirectExtractableUrl(initSrv.url)) {
+      return (
+        getCachedAnyRezkaStream(
+          initSrv.url,
+          media.imdbId,
+          initialSeason || 1,
+          initialEpisode || 1,
+          language
+        ) || getCachedExtractedStream(initSrv.url, initialSeason || 1, initialEpisode || 1, language)
+      );
     }
     return null;
   });
@@ -399,8 +410,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const initSrv = availableServers.find((s) => s.id === initId) || availableServers[0];
     return Boolean(
       initSrv?.mode === 'embed' &&
-        isRezkaDirectMirrorUrl(initSrv.url) &&
-        !getCachedExtractedStream(initSrv.url, initialSeason || 1, initialEpisode || 1, language)
+        isDirectExtractableUrl(initSrv.url) &&
+        !getCachedAnyRezkaStream(
+          initSrv.url,
+          media.imdbId,
+          initialSeason || 1,
+          initialEpisode || 1,
+          language
+        )
     );
   });
 
@@ -619,7 +636,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   useEffect(() => {
     if (!activeServer || activeServer.mode !== 'embed') return;
     // Skip redundant HTTP probe if direct stream extraction already handles this mirror
-    if (isRezkaDirectMirrorUrl(activeServer.url) && !forceWebEmbed) return;
+    if (isDirectExtractableUrl(activeServer.url) && !forceWebEmbed) return;
     const srvId = activeServer.id;
     const srvUrl = activeServer.url;
     let cancelled = false;
@@ -639,36 +656,57 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
   }, [activeServer?.id, activeServer?.url, activeServer?.mode, forceWebEmbed]);
 
-  // Fast Direct HLS Extractor for HDRezka mirrors: bypasses heavy iframe JS, WebRTC P2P & VAST ads!
+  // Fast Direct HLS Extractor for HDRezka mirrors & UAFix/Zetvideo: bypasses heavy iframe JS, WebRTC P2P & VAST ads!
   useEffect(() => {
     setForceWebEmbed(false);
-    if (!activeServer || activeServer.mode !== 'embed' || !isRezkaDirectMirrorUrl(activeServer.url)) {
+    if (!activeServer || activeServer.mode !== 'embed' || !isDirectExtractableUrl(activeServer.url)) {
       setExtractedDirect(null);
       setIsExtractingDirect(false);
       return;
     }
 
-    const cached = getCachedExtractedStream(activeServer.url, activeSeason, activeEpisode, language);
+    const cached = isRezkaDirectMirrorUrl(activeServer.url)
+      ? getCachedAnyRezkaStream(activeServer.url, media.imdbId, activeSeason, activeEpisode, language)
+      : getCachedExtractedStream(activeServer.url, activeSeason, activeEpisode, language);
     if (cached) {
       setExtractedDirect(cached);
       setIsExtractingDirect(false);
+      if (isSeries && media.imdbId) {
+        prefetchNextEpisodeStream(media.imdbId, activeSeason, activeEpisode, true, language);
+      }
       return;
     }
 
     let cancelled = false;
-    setExtractedDirect(null);
-    setIsExtractingDirect(true);
+    // Keep existing direct player mounted during episode switch to avoid flashing iframe or destroying ExoPlayer
+    if (!extractedDirectRef.current) {
+      setIsExtractingDirect(true);
+    }
 
-    extractDirectStreamFromEmbedUrl(activeServer.url, activeSeason, activeEpisode, 1800, language)
+    const extractPromise =
+      activeServer.id === 'rezka-kinogram' && media.imdbId
+        ? extractDirectStreamByImdb(media.imdbId, activeSeason, activeEpisode, isSeries, language)
+        : extractDirectStreamFromEmbedUrl(
+            activeServer.url,
+            activeSeason,
+            activeEpisode,
+            1800,
+            language
+          );
+
+    extractPromise
       .then(async (res) => {
         if (cancelled) return;
         if (res) {
           setExtractedDirect(res);
           setIsExtractingDirect(false);
+          if (isSeries && media.imdbId) {
+            prefetchNextEpisodeStream(media.imdbId, activeSeason, activeEpisode, true, language);
+          }
           return;
         }
-        // Fast race across remaining HDRezka mirrors by IMDb before falling back to web embed
-        if (media.imdbId) {
+        // Fallback race across remaining HDRezka mirrors by IMDb if single-URL extraction failed
+        if (media.imdbId && isRezkaDirectMirrorUrl(activeServer.url) && activeServer.id !== 'rezka-kinogram') {
           const raced = await extractDirectStreamByImdb(
             media.imdbId,
             activeSeason,
@@ -680,6 +718,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           if (raced) {
             setExtractedDirect(raced);
             setIsExtractingDirect(false);
+            if (isSeries && media.imdbId) {
+              prefetchNextEpisodeStream(media.imdbId, activeSeason, activeEpisode, true, language);
+            }
             return;
           }
         }
@@ -855,7 +896,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     const curExtracted = extractedDirectRef.current;
     let isCleanedUp = false;
 
-    const saved = storageService.getProgress(media.id, episodeId);
+    const effectiveEpisodeId = isSeries
+      ? activeSeason === (initialSeason || 1) && activeEpisode === (initialEpisode || 1) && episodeId
+        ? episodeId
+        : `${media.id}-s${activeSeason}e${activeEpisode}`
+      : episodeId;
+
+    const saved = storageService.getProgress(media.id, effectiveEpisodeId);
     const initialTime =
       saved?.currentTime && saved.duration > 0 && saved.currentTime < saved.duration - 15
         ? saved.currentTime
@@ -898,7 +945,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             currentTime: curSec,
             duration: durSec,
             lastUpdated: Date.now(),
-            episodeId,
+            episodeId: effectiveEpisodeId,
             seasonNumber: activeSeason,
             episodeNumber: activeEpisode,
             serverId: activeServer.id,
@@ -919,7 +966,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             currentTime: curSec,
             duration: durSec,
             lastUpdated: Date.now(),
-            episodeId,
+            episodeId: effectiveEpisodeId,
             seasonNumber: activeSeason,
             episodeNumber: activeEpisode,
             serverId: activeServer.id,
@@ -960,6 +1007,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         setForceWebEmbed(false);
         setForceHtml5Fallback(false);
         setSelectedServerId(srvId);
+      };
+
+      (window as any).__cinemaOnNativeEpisodeChange = (delta: number) => {
+        if (isCleanedUp || !delta) return;
+        setActiveEpisode((prev) => Math.max(1, prev + delta));
       };
 
       window.AndroidCinemaBridge?.setPreferredAudioLanguage?.(language);

@@ -94,7 +94,7 @@ export const rezkaService = {
 
     await Promise.race([
       ensureIds(media).then(() =>
-        lang === 'uk' || lang === 'ru' ? resolveUaServer(media, s) : Promise.resolve(null)
+        lang === 'uk' || lang === 'ru' ? resolveUaServer(media, s, e) : Promise.resolve(null)
       ),
       new Promise((r) => setTimeout(() => r(null), 3800)),
     ]);

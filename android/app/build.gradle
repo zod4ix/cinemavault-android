@@ -1,6 +1,6 @@
 apply plugin: 'com.android.application'
 
-def pkgVersionName = "3.7.9"
+def pkgVersionName = "3.8.0"
 try {
     def pkgFile = file('../../package.json')
     if (pkgFile.exists()) {
@@ -18,7 +18,7 @@ android {
         applicationId "net.cinemavault.pro"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 29
+        versionCode 30
         versionName pkgVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
@@ -67,6 +67,7 @@ dependencies {
     implementation "androidx.media3:media3-exoplayer-hls:1.5.1"
     implementation "androidx.media3:media3-ui:1.5.1"
     implementation "androidx.media3:media3-datasource:1.5.1"
+    implementation "androidx.media3:media3-datasource-okhttp:1.5.1"
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"

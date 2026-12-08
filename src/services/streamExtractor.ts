@@ -103,6 +103,8 @@ const REZKA_MIRROR_HOSTS = [
   'api.delivembd.ws',
 ];
 
+const ZETVIDEO_HOSTS = ['zetvideo.net', 'video.zetvideo.net'];
+
 async function fetchHtmlOrJson(
   url: string,
   timeoutMs = 2600,
@@ -388,6 +390,60 @@ export function isRezkaDirectMirrorUrl(url?: string): boolean {
   }
 }
 
+export function isZetvideoUrl(url?: string): boolean {
+  if (!url) return false;
+  try {
+    const host = new URL(url, 'https://localhost').hostname.toLowerCase();
+    return ZETVIDEO_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+  } catch {
+    return false;
+  }
+}
+
+export function isDirectExtractableUrl(url?: string): boolean {
+  return isRezkaDirectMirrorUrl(url) || isZetvideoUrl(url);
+}
+
+function parsePlayerJsHtml(
+  html: string,
+  host: string,
+  keyPart: string,
+  season = 1,
+  episode = 1
+): ExtractedStreamResult | null {
+  if (!html || html.length < 80) return null;
+  const fileMatch = html.match(/file\s*:\s*["']([^"']+\.m3u8[^"']*)["']/i);
+  if (!fileMatch || !fileMatch[1] || !fileMatch[1].startsWith('http')) {
+    return null;
+  }
+
+  const subtitles: ExtractedSubtitle[] = [];
+  const subMatch = html.match(/subtitle\s*:\s*["']([^"']+)["']/i);
+  if (subMatch && subMatch[1]) {
+    const parts = subMatch[1].split(',');
+    for (const part of parts) {
+      const m = part.trim().match(/^\[([^\]]+)\](https?:\/\/.+)$/i);
+      if (m && m[2]) {
+        subtitles.push({
+          name: m[1].trim(),
+          url: m[2].trim(),
+        });
+      }
+    }
+  }
+
+  const res: ExtractedStreamResult = {
+    hlsUrl: fileMatch[1],
+    audioTracks: [{ index: 0, name: 'Українська (UAFix)', isUkrainian: true, lang: 'uk' }],
+    preferredAudioIndex: 0,
+    subtitles,
+    sourceHost: host,
+  };
+  const cacheKey = `${host}:${keyPart}:s${season}e${episode}`;
+  streamCache.set(cacheKey, { data: res, at: Date.now() });
+  return res;
+}
+
 export function getCachedExtractedStream(
   embedUrl: string,
   season = 1,
@@ -410,6 +466,33 @@ export function getCachedExtractedStream(
   return null;
 }
 
+export function getCachedAnyRezkaStream(
+  embedUrl?: string,
+  imdbId?: string,
+  season = 1,
+  episode = 1,
+  appLanguage: SupportedLanguage = 'uk'
+): ExtractedStreamResult | null {
+  if (embedUrl) {
+    const direct = getCachedExtractedStream(embedUrl, season, episode, appLanguage);
+    if (direct) return direct;
+  }
+  if (imdbId && imdbId.startsWith('tt')) {
+    const orderedHosts = [...REZKA_MIRROR_HOSTS].sort((a, b) => {
+      if (a === fastestMirrorHost) return -1;
+      if (b === fastestMirrorHost) return 1;
+      return 0;
+    });
+    for (const host of orderedHosts) {
+      const hit = streamCache.get(`${host}:${imdbId}:s${season}e${episode}`);
+      if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
+        return withLanguagePreference(hit.data, appLanguage);
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Extracts direct master.m3u8 + audio tracks + VTT subtitles from HDRezka VenomPlayer mirrors
  * (`api.embess.ws`, `api.namy.ws`, `api.kinogram.best`, `api.delivembd.ws`).
@@ -426,10 +509,12 @@ export async function extractDirectStreamFromEmbedUrl(
 
   let host = '';
   let keyPart = '';
+  let isZet = false;
   try {
     const u = new URL(embedUrl);
     host = u.hostname.toLowerCase();
-    if (!REZKA_MIRROR_HOSTS.includes(host)) return null;
+    isZet = ZETVIDEO_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+    if (!REZKA_MIRROR_HOSTS.includes(host) && !isZet) return null;
     const imdbMatch = u.pathname.match(/\/embed\/imdb\/(tt\d+)/i);
     keyPart = imdbMatch ? imdbMatch[1] : u.pathname;
   } catch {
@@ -450,15 +535,21 @@ export async function extractDirectStreamFromEmbedUrl(
     if (deadAt && Date.now() - deadAt < DEAD_MIRROR_TTL_MS) {
       return null;
     }
-    const res = await fetchHtmlOrJson(embedUrl, timeoutMs);
+    const res = await fetchHtmlOrJson(
+      embedUrl,
+      timeoutMs,
+      isZet ? { Referer: 'https://uafix.net/' } : {}
+    );
     if (res.status === 0 || res.status >= 500) {
       deadMirrorHosts.set(host, Date.now());
       return null;
     }
     if (res.status < 200 || res.status >= 400 || !res.text) return null;
-    const parsed = parseVenomPlayerHtml(res.text, host, keyPart, season, episode);
+    const parsed = isZet
+      ? parsePlayerJsHtml(res.text, host, keyPart, season, episode)
+      : parseVenomPlayerHtml(res.text, host, keyPart, season, episode);
     if (parsed) {
-      fastestMirrorHost = host;
+      if (!isZet) fastestMirrorHost = host;
       deadMirrorHosts.delete(host);
     }
     return parsed;
@@ -567,6 +658,19 @@ export async function extractDirectStreamByImdb(
       extractDirectStreamFromEmbedUrl(buildUrl(h), season, episode, 2000, appLanguage)
     ),
   ]);
+}
+
+export function prefetchNextEpisodeStream(
+  imdbId: string | undefined,
+  season: number,
+  episode: number,
+  isSeries: boolean,
+  appLanguage: SupportedLanguage = 'uk'
+): void {
+  if (!isSeries || !imdbId || !imdbId.startsWith('tt')) return;
+  const nextEp = episode + 1;
+  if (getCachedAnyRezkaStream(undefined, imdbId, season, nextEp, appLanguage)) return;
+  extractDirectStreamByImdb(imdbId, season, nextEp, true, appLanguage).catch(() => null);
 }
 
 /**

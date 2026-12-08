@@ -120,6 +120,9 @@ export async function ensureIds(media: MediaItem): Promise<ResolvedIds> {
 const uaCache = new Map<string, StreamServer | null>();
 const uaInflight = new Map<string, Promise<StreamServer | null>>();
 const kinoboxLiveCache = new Map<string, StreamServer[]>();
+const uafixCache = new Map<string, StreamServer | null>();
+const uafixInflight = new Map<string, Promise<StreamServer | null>>();
+const uafixPageCache = new Map<string, string>();
 
 const UAKINO_MIRRORS = [
   'https://uakino.best',
@@ -127,6 +130,8 @@ const UAKINO_MIRRORS = [
   'https://uakino.eu',
   'https://uakino.club',
 ];
+
+const UAFIX_MIRRORS = ['https://uafix.net', 'https://uaflix.net'];
 
 const translitUk = (text: string) => {
   const map: Record<string, string> = {
@@ -176,13 +181,161 @@ async function httpText(url: string, timeout = 4500): Promise<{ status: number; 
   }
 }
 
+export async function resolveUafixServer(
+  media: MediaItem,
+  season: number = 1,
+  episode: number = 1
+): Promise<StreamServer | null> {
+  const primaryTitle = media.title || media.originalTitle || '';
+  const origTitle = media.originalTitle || '';
+  const slug = slugify(primaryTitle);
+  const origSlug = slugify(origTitle);
+  const series = isSeriesLike(media) || media.mediaType === 'cartoon';
+  const cacheKey = `${media.id}-${slug || origSlug}-${media.year}-s${season}e${episode}`;
+  if (uafixCache.has(cacheKey)) return uafixCache.get(cacheKey)!;
+
+  const inflight = uafixInflight.get(cacheKey);
+  if (inflight) return inflight;
+
+  const task = (async (): Promise<StreamServer | null> => {
+    try {
+      const seriesKey = `${media.id}-${slug || origSlug}-${media.year}`;
+      let baseUrl = uafixPageCache.get(seriesKey);
+
+      if (!baseUrl) {
+        const searchQueries = Array.from(new Set([primaryTitle, origTitle].filter(Boolean)));
+        for (const query of searchQueries) {
+          const mirrorPick = await new Promise<{ mirrorBase: string; urls: string[] } | null>(
+            (resolve) => {
+              let settled = false;
+              let remaining = UAFIX_MIRRORS.length;
+              UAFIX_MIRRORS.forEach((mirrorBase) => {
+                httpText(
+                  `${mirrorBase}/index.php?do=search&subaction=search&story=${encodeURIComponent(query)}`,
+                  2200
+                )
+                  .then((search) => {
+                    if (search.status === 200 && search.text) {
+                      const urls = Array.from(
+                        new Set(
+                          [
+                            ...search.text.matchAll(
+                              /https?:\/\/(?:uafix|uaflix)\.net\/(?:films|serials|cartoons|anime)\/([a-z0-9-]+)\/?/gi
+                            ),
+                          ].map((m) => `${m[0]}|${m[1]}`)
+                        )
+                      );
+                      if (!settled && urls.length > 0) {
+                        settled = true;
+                        resolve({ mirrorBase, urls });
+                        return;
+                      }
+                    }
+                    remaining--;
+                    if (!settled && remaining <= 0) resolve(null);
+                  })
+                  .catch(() => {
+                    remaining--;
+                    if (!settled && remaining <= 0) resolve(null);
+                  });
+              });
+            }
+          );
+
+          if (!mirrorPick) continue;
+          const candidates = mirrorPick.urls.map((u) => {
+            const [url, tail] = u.split('|');
+            let score = 0;
+            if (slug && tail.includes(slug)) score += 50;
+            if (origSlug && tail.includes(origSlug)) score += 40;
+            if (series && url.includes('/serials/')) score += 40;
+            else if (!series && url.includes('/films/')) score += 30;
+            if (media.year && tail.includes(String(media.year))) score += 20;
+            return { url, score };
+          });
+          candidates.sort((a, b) => b.score - a.score);
+          const pick = candidates[0];
+          if (pick && (pick.score > 15 || candidates.length === 1)) {
+            baseUrl = pick.url.endsWith('/') ? pick.url : `${pick.url}/`;
+            uafixPageCache.set(seriesKey, baseUrl);
+            break;
+          }
+        }
+      }
+
+      if (!baseUrl) {
+        uafixCache.set(cacheKey, null);
+        return null;
+      }
+
+      const sPad = String(season).padStart(2, '0');
+      const ePad = String(episode).padStart(2, '0');
+      const targetUrl = series
+        ? `${baseUrl}season-${sPad}-episode-${ePad}/`
+        : baseUrl;
+
+      let page = await httpText(targetUrl, 2200);
+      if (series && (page.status !== 200 || !page.text)) {
+        page = await httpText(`${baseUrl}season-${season}-episode-${episode}/`, 2000);
+      }
+      if (series && (page.status !== 200 || !page.text)) {
+        page = await httpText(baseUrl, 2000);
+      }
+
+      if (page.status === 200 && page.text) {
+        const m =
+          page.text.match(/https?:\/\/(?:zetvideo\.net|ashdi\.vip|tortuga\.[a-z]+)\/(?:vod|serial|embed)\/\d+[^"'\s<]*/i) ||
+          page.text.match(/<iframe[^>]+src=["'](https?:\/\/[^"']*(?:zetvideo|ashdi|tortuga)[^"']*)["']/i);
+        if (m) {
+          const embedUrl = m[1] || m[0];
+          const srv: StreamServer = {
+            id: 'ua-uafix',
+            name: '🇺🇦 UAFix • Українська озвучка (1080p)',
+            badge: '🇺🇦 UAFix',
+            url: embedUrl.startsWith('//') ? `https:${embedUrl}` : embedUrl,
+            mode: 'embed',
+            langs: ['UA', 'UK'],
+          };
+          uafixCache.set(cacheKey, srv);
+          return srv;
+        }
+      }
+    } catch {
+      // ignore
+    }
+    uafixCache.set(cacheKey, null);
+    return null;
+  })();
+
+  uafixInflight.set(cacheKey, task);
+  try {
+    return await task;
+  } finally {
+    uafixInflight.delete(cacheKey);
+  }
+}
+
+export function getCachedUafixServer(
+  media: MediaItem,
+  season: number = 1,
+  episode: number = 1
+): StreamServer | null {
+  const primaryTitle = media.title || media.originalTitle || '';
+  const origTitle = media.originalTitle || '';
+  const slug = slugify(primaryTitle);
+  const origSlug = slugify(origTitle);
+  const k = `${media.id}-${slug || origSlug}-${media.year}-s${season}e${episode}`;
+  return uafixCache.get(k) || null;
+}
+
 /**
  * Looks the title up via Kinobox API (Ashdi/Voidboost) and multiple UAKino mirrors
  * (`uakino.best`, `uakino.me`, `uakino.eu`, `uakino.club`) to bypass ISP domain blocks.
  */
 export async function resolveUaServer(
   media: MediaItem,
-  season: number = 1
+  season: number = 1,
+  episode: number = 1
 ): Promise<StreamServer | null> {
   const primaryTitle = media.title || media.originalTitle || '';
   const origTitle = media.originalTitle || '';
@@ -365,8 +518,12 @@ export async function resolveUaServer(
       return null;
     })();
 
-    const [kbRes, uaRes] = await Promise.all([kinoboxPromise, uakinoPromise]);
-    result = kbRes || uaRes;
+    const [kbRes, uaRes, uafixRes] = await Promise.all([
+      kinoboxPromise,
+      uakinoPromise,
+      resolveUafixServer(media, season, episode),
+    ]);
+    result = kbRes || uaRes || uafixRes;
     uaCache.set(cacheKey, result);
     return result;
   })();
@@ -444,8 +601,8 @@ const PROVIDERS: ProviderDef[] = [
   // ──────── 1. HDREZKA PRIMARY SERVERS (FASTEST MULTI-CDN MIRRORS FIRST) ────────
   {
     id: 'rezka-kinogram',
-    name: '🎬 HDRezka #1 • Українська та всі студії (1080p FHD)',
-    badge: '🇺🇦 HDRezka #1',
+    name: '🎬 HDRezka • Авто (Укр / Всі студії 1080p)',
+    badge: '🇺🇦 HDRezka',
     langs: ['UA', 'UK', 'RU', 'MULTI', 'SUB'],
     build: (c) => buildRezkaMirrorUrl('api.kinogram.best', 'kinogram', c),
   },
@@ -766,7 +923,7 @@ export function hierarchyTierForLanguage(
 ): number {
   const id = s.id.toLowerCase();
   const isRezka = id.startsWith('rezka-');
-  const isUa = id === 'ua-ashdi' || id.startsWith('ua-') || id.includes('ashdi');
+  const isUa = id === 'ua-uafix' || id === 'ua-ashdi' || id.startsWith('ua-') || id.includes('ashdi');
   const isEn =
     id === 'vidlink' ||
     id === 'vidsrc-su' ||
@@ -844,25 +1001,28 @@ export function buildServers(
 
   const servers: StreamServer[] = [];
 
-  // 1. Primary HDRezka mirrors (fastest verified CDN mirrors first)
-  const rezkaPrimaryIds = ['rezka-kinogram', 'rezka-namy', 'rezka-embess', 'rezka-delivembd'];
-  for (const rId of rezkaPrimaryIds) {
-    const def = PROVIDERS.find((p) => p.id === rId);
-    if (!def) continue;
-    const url = def.build(ctx);
+  // 1. Unified Smart HDRezka Auto server (races all 4 CDN mirrors automatically under the hood!)
+  const rezkaPrimaryDef = PROVIDERS.find((p) => p.id === 'rezka-kinogram');
+  if (rezkaPrimaryDef) {
+    const url = rezkaPrimaryDef.build(ctx);
     if (url) {
       servers.push({
-        id: def.id,
-        name: def.name,
-        badge: def.badge,
+        id: rezkaPrimaryDef.id,
+        name: rezkaPrimaryDef.name,
+        badge: rezkaPrimaryDef.badge,
         url,
         mode: 'embed',
-        langs: def.langs,
+        langs: rezkaPrimaryDef.langs,
       });
     }
   }
 
-  // 2. UAKino / Ashdi VIP Ukrainian Dubbing
+  // 2. UAFix (Ukrainian dubbing priority) & UAKino / Ashdi VIP
+  const uafix = getCachedUafixServer(media, ctx.s, ctx.e);
+  if (uafix && !servers.some((s) => s.id === uafix.id)) {
+    servers.push(uafix);
+  }
+
   const ua = getCachedUaServer(media, ctx.s);
   if (ua && !servers.some((s) => s.id === ua.id)) {
     servers.push(ua);
@@ -898,8 +1058,10 @@ export function buildServers(
     }
   }
 
-  // 3. Build remaining configured multi-language providers
+  // 3. Build remaining configured multi-language providers (skipping redundant HDRezka duplicate pills)
+  const hiddenRezkaDuplicates = new Set(['rezka-namy', 'rezka-embess', 'rezka-delivembd']);
   for (const p of PROVIDERS) {
+    if (hiddenRezkaDuplicates.has(p.id)) continue;
     if (servers.some((s) => s.id === p.id)) continue;
     const url = p.build(ctx);
     if (url) {

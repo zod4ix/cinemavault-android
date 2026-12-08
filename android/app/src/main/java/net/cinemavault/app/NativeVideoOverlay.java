@@ -48,13 +48,16 @@ import androidx.media3.common.Player;
 import androidx.media3.common.TrackGroup;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
-import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.okhttp.OkHttpDataSource;
 import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.PlayerView;
+
+import okhttp3.ConnectionPool;
+import okhttp3.OkHttpClient;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -63,6 +66,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -131,6 +135,26 @@ public class NativeVideoOverlay {
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Listener listener;
+
+    private static volatile OkHttpClient sharedOkHttpClient;
+
+    private static OkHttpClient getSharedOkHttpClient() {
+        if (sharedOkHttpClient == null) {
+            synchronized (NativeVideoOverlay.class) {
+                if (sharedOkHttpClient == null) {
+                    sharedOkHttpClient = new OkHttpClient.Builder()
+                        .connectTimeout(8, TimeUnit.SECONDS)
+                        .readTimeout(12, TimeUnit.SECONDS)
+                        .connectionPool(new ConnectionPool(8, 5, TimeUnit.MINUTES))
+                        .retryOnConnectionFailure(true)
+                        .followRedirects(true)
+                        .followSslRedirects(true)
+                        .build();
+                }
+            }
+        }
+        return sharedOkHttpClient;
+    }
 
     private ExoPlayer player;
     private DefaultTrackSelector trackSelector;
@@ -899,7 +923,6 @@ public class NativeVideoOverlay {
         mainHandler.post(() -> {
             if (sessionToken != activeSessionId) return;
 
-            releasePlayerOnly();
             dismissActiveDialog();
 
             isShowing = true;
@@ -974,10 +997,9 @@ public class NativeVideoOverlay {
             .setPrioritizeTimeOverSizeThresholds(true)
             .build();
 
-        // NOTE: Avoid tunneled playback mode on TV/Projectors!
-        // Budget/Android projectors (Allwinner HY300/HY320, Rockchip, Amlogic) often report Leanback
-        // while failing MediaCodec tunneled playback. Standard SurfaceView MediaCodec is 60FPS & universal.
-        trackSelector = new DefaultTrackSelector(activity);
+        if (trackSelector == null) {
+            trackSelector = new DefaultTrackSelector(activity);
+        }
         DefaultTrackSelector.Parameters.Builder paramBuilder = trackSelector.buildUponParameters()
             .setPreferredAudioLanguage(preferredAudioLang);
         applyQualityConstraintToBuilder(paramBuilder, preferredQuality);
@@ -998,19 +1020,22 @@ public class NativeVideoOverlay {
             } catch (Exception ignored) {}
         }
 
-        DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
-            .setDefaultRequestProperties(headers)
-            .setConnectTimeoutMs(10000)
-            .setReadTimeoutMs(14000)
-            .setAllowCrossProtocolRedirects(true);
+        OkHttpDataSource.Factory httpFactory = new OkHttpDataSource.Factory(getSharedOkHttpClient())
+            .setDefaultRequestProperties(headers);
+        DefaultMediaSourceFactory mediaSourceFactory = new DefaultMediaSourceFactory(httpFactory);
 
-        player = new ExoPlayer.Builder(activity)
-            .setLoadControl(loadControl)
-            .setTrackSelector(trackSelector)
-            .setMediaSourceFactory(new DefaultMediaSourceFactory(httpFactory))
-            .build();
-
-        playerView.setPlayer(player);
+        boolean createdNewPlayer = false;
+        if (player == null) {
+            createdNewPlayer = true;
+            player = new ExoPlayer.Builder(activity)
+                .setLoadControl(loadControl)
+                .setTrackSelector(trackSelector)
+                .setMediaSourceFactory(mediaSourceFactory)
+                .build();
+            playerView.setPlayer(player);
+        } else {
+            player.stop();
+        }
 
         MediaItem.Builder itemBuilder = new MediaItem.Builder().setUri(Uri.parse(url));
         if (url.contains(".m3u8")) {
@@ -1043,15 +1068,15 @@ public class NativeVideoOverlay {
             } catch (Exception ignored) {}
         }
 
-        player.setMediaItem(itemBuilder.build());
+        player.setMediaSource(mediaSourceFactory.createMediaSource(itemBuilder.build()));
         if (!liveStream && startSeconds > 3.0) {
             player.seekTo(Math.round(startSeconds * 1000.0));
         }
 
-        player.addListener(new Player.Listener() {
+        if (createdNewPlayer) player.addListener(new Player.Listener() {
             @Override
             public void onPlaybackStateChanged(int playbackState) {
-                if (sessionToken != activeSessionId) return;
+                if (activeSessionId == 0L) return;
                 if (playbackState == Player.STATE_BUFFERING) {
                     loadingSpinner.setVisibility(View.VISIBLE);
                 } else if (playbackState == Player.STATE_READY) {
@@ -1073,7 +1098,6 @@ public class NativeVideoOverlay {
 
             @Override
             public void onIsPlayingChanged(boolean isPlaying) {
-                if (sessionToken != activeSessionId) return;
                 updatePlayPauseButton();
                 if (!isPlaying && isHudVisible) {
                     cancelAutoHideHud();
@@ -1084,20 +1108,18 @@ public class NativeVideoOverlay {
 
             @Override
             public void onTracksChanged(Tracks tracks) {
-                if (sessionToken != activeSessionId) return;
                 updateAudioButtonVisibility(tracks);
             }
 
             @Override
             public void onPlayerError(PlaybackException error) {
-                if (sessionToken != activeSessionId) return;
                 loadingSpinner.setVisibility(View.GONE);
 
                 if (hasSubtitlesAttached && !retriedWithoutSubtitles) {
                     retriedWithoutSubtitles = true;
                     double resumePos = player != null ? Math.max(currentStartSec, player.getCurrentPosition() / 1000.0) : currentStartSec;
                     releasePlayerOnly();
-                    startExoPlayerInstance(currentUrl, resumePos, currentReferer, "", isLive, sessionToken);
+                    startExoPlayerInstance(currentUrl, resumePos, currentReferer, "", isLive, activeSessionId);
                     return;
                 }
 
