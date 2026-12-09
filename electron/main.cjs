@@ -7,7 +7,7 @@ const os = require('os');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
-let PKG_VERSION = '3.8.0';
+let PKG_VERSION = '3.8.1';
 try {
   const pkgPath = path.join(__dirname, '..', 'package.json');
   if (fs.existsSync(pkgPath)) {
@@ -145,17 +145,29 @@ const AD_BLOCK_DOMAINS = [
   'getsdk.online',
   'stiven-king.com',
   'a-stiven-king.com',
+  'admixer',
+  'adelligent',
+  'doubleverify.com',
+  'moatads.com',
+  'adsafeprotected.com',
+  'yandexadexchange.net',
+  'adriver.ru',
+  'twinrdsrv',
+  'twinrdengine',
 ];
 
 const AD_BLOCK_URL_REGEX =
-  /(\/vast(\.xml|\?|$)|\/load-xml\/|\/preroll|\/midroll|\/popunder|\/clickunder|\/adserver|\/adtag|ima3\.js|gpt\.js|adsbygoogle\.js|subid=backfilter|click\?key=|download-free-real|distribrey|myangular|getsdk)/i;
+  /(\/vast(\.xml|\?|$)|\/load-xml\/|\/preroll|\/midroll|\/popunder|\/clickunder|\/adserver|\/adtag|\/get_ad|\/ad\.php|ad_type=vast|vpaid|ima3\.js|gpt\.js|adsbygoogle\.js|subid=backfilter|click\?key=|download-free-real|distribrey|myangular|getsdk)/i;
 
 // Universal Subframe Player Bridge (matches Android MainActivity.java + AdBlock + Error Failover)
 const SUBFRAME_PLAYER_BRIDGE_JS = `(function(){
   if(window.__cinemaSubframeBridgeInstalled)return;
   window.__cinemaSubframeBridgeInstalled=true;
   try{window.adsConfig=null;Object.defineProperty(window,'adsConfig',{get:function(){return null;},set:function(){},configurable:true});}catch(e){}
-  try{if(window.VenomPlayer){var _vm=window.VenomPlayer.make;window.VenomPlayer.make=function(s,o){if(o&&o.ads)delete o.ads;if(o&&o.preroll)delete o.preroll;return _vm?_vm.apply(this,arguments):null;};}}catch(e){}
+  function __stripAdKeys(o){if(!o||typeof o!=='object')return o;var ks=['ads','preroll','midroll','postroll','pauseroll','vast','vpaid','ad','adv','adurl','ad_url','vast_url'];for(var i=0;i<ks.length;i++){try{if(ks[i] in o)delete o[ks[i]];}catch(e){}}return o;}
+  try{if(window.VenomPlayer){var _vm=window.VenomPlayer.make;window.VenomPlayer.make=function(s,o){__stripAdKeys(o);return _vm?_vm.apply(this,arguments):null;};}}catch(e){}
+  window.__cinemaPljsInstances=window.__cinemaPljsInstances||[];
+  try{var _wrapPljs=function(Orig){if(!Orig||Orig.__cinemaWrapped)return Orig;var W=function(cfg){__stripAdKeys(cfg);var inst=new Orig(cfg);try{window.__cinemaPljsInstances.push(inst);}catch(e){}return inst;};W.prototype=Orig.prototype;W.__cinemaWrapped=true;return W;};var _pljsVal=window.Playerjs?_wrapPljs(window.Playerjs):undefined;Object.defineProperty(window,'Playerjs',{get:function(){return _pljsVal;},set:function(fn){_pljsVal=_wrapPljs(fn);},configurable:true});}catch(e){}
   var isSubframe=(window!==window.top);
   var audioCtx=null,gainNode=null,hookedVideo=null;
   var preferredLang='ua',langAutoAttempts=0,langAutoSelected=false;
@@ -242,6 +254,14 @@ const SUBFRAME_PLAYER_BRIDGE_JS = `(function(){
         var txt=(allBtns[b].textContent||'').trim();
         if(txt.length>=4&&txt.length<=28&&/^(пропустить рекламу|пропустити рекламу|skip ad|skip ads|пропустить|пропустити|закрыть рекламу|закрити рекламу)/i.test(txt)){
           try{allBtns[b].click();}catch(e){}
+        }
+      }
+      // Fast-skip active video pre-roll if it slipped past network filter
+      var adCont=document.querySelector('.vjs-ad-playing, .jw-flag-ads, [class*="pljs-ad"], [class*="preroll"]');
+      if(adCont){
+        var av=adCont.querySelector('video')||getActiveVideo();
+        if(av&&isFinite(av.duration)&&av.duration>1&&av.duration<120&&av.currentTime<av.duration-0.4){
+          try{av.muted=true;av.currentTime=av.duration-0.15;}catch(e){}
         }
       }
       // Remove invisible full-screen click-hijack anchors (<a target="_blank"> covering viewport)
@@ -505,6 +525,19 @@ const SUBFRAME_PLAYER_BRIDGE_JS = `(function(){
           fireFullTapOnElement(qNodes[qi]);break;
         }
       }
+    }
+    else if(cmd==='setEpisode'){
+      var tS=Number(d.season)||1,tE=Number(d.episode)||1;
+      try{
+        var sEl=document.querySelector('.b-simple_season__item[data-id="'+tS+'"]');
+        if(sEl)fireFullTapOnElement(sEl);
+        setTimeout(function(){
+          var eEl=document.querySelector('.b-simple_episode__item[data-episode_id="'+tE+'"]');
+          if(eEl){fireFullTapOnElement(eEl);return;}
+          var insts=window.__cinemaPljsInstances||[];
+          for(var pi=0;pi<insts.length;pi++){try{if(insts[pi]&&typeof insts[pi].api==='function'){var pl=insts[pi].api('playlist');if(Array.isArray(pl)){for(var k=0;k<pl.length;k++){var it=pl[k];var lb=String((it&&it.title)||'');if(new RegExp('(^|\\D)'+tE+'(\\D|$)').test(lb)){insts[pi].api('play',it.id||k);return;}}}}}catch(ex){}}
+        },120);
+      }catch(e){}
     }
     else if(cmd==='openInternalMenu'){
       var gear=document.querySelector('[class*="setting"], [class*="gear"], [class*="cog"], .pljs-settings, .vjs-subs-caps-button, .jw-icon-settings');

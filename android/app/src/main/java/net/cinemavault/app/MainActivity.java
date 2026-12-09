@@ -66,6 +66,11 @@ public class MainActivity extends BridgeActivity {
         "popcash.net", "hilltopads.com", "clickadu.com", "juicyads.com", "betweendigital.com",
         "mgid.com", "realsrv.com", "tsyndicate.com", "onclkds.com", "stuins.com",
         "wnouncillorswhowish.com", "ndcertainlywhen.com", "portablica.com",
+        "admixer", "adelligent", "doubleverify.com", "moatads.com", "adsafeprotected.com",
+        "yandexadexchange.net", "adriver.ru", "twinrdsrv", "twinrdengine", "alocdn.com",
+        "traforet.com", "franecki.net", "adsco.re", "highperformanceformat.com",
+        "profitablecpmrate.com", "bidgear.com", "trafficstars.com", "trafficjunky.net",
+        "imasdk.googleapis.com",
         "1xbet", "mostbet", "parimatch", "favbet", "vavada", "pin-up", "melbet", "betwinner"
     };
 
@@ -93,10 +98,17 @@ public class MainActivity extends BridgeActivity {
         }
         return lower.contains("/load-xml/") ||
                lower.contains("/vast") ||
+               lower.contains("vast.xml") ||
                lower.contains("/preroll") ||
                lower.contains("/midroll") ||
                lower.contains("/popunder") ||
                lower.contains("/clickunder") ||
+               lower.contains("/adserver") ||
+               lower.contains("/adtag") ||
+               lower.contains("/get_ad") ||
+               lower.contains("/ad.php") ||
+               lower.contains("ad_type=vast") ||
+               lower.contains("vpaid") ||
                lower.contains("ima3.js") ||
                lower.contains("gpt.js") ||
                lower.contains("adsbygoogle");
@@ -476,7 +488,10 @@ public class MainActivity extends BridgeActivity {
             "if(window.__cinemaSubframeBridgeInstalled)return;" +
             "window.__cinemaSubframeBridgeInstalled=true;" +
             "try{window.adsConfig=null;Object.defineProperty(window,'adsConfig',{get:function(){return null;},set:function(){},configurable:true});}catch(e){}" +
-            "try{if(window.VenomPlayer){var _vm=window.VenomPlayer.make;window.VenomPlayer.make=function(s,o){if(o&&o.ads)delete o.ads;if(o&&o.preroll)delete o.preroll;return _vm?_vm.apply(this,arguments):null;};}}catch(e){}" +
+            "function __stripAdKeys(o){if(!o||typeof o!=='object')return o;var ks=['ads','preroll','midroll','postroll','pauseroll','vast','vpaid','ad','adv','adurl','ad_url','vast_url'];for(var i=0;i<ks.length;i++){try{if(ks[i] in o)delete o[ks[i]];}catch(e){}}return o;}" +
+            "try{if(window.VenomPlayer){var _vm=window.VenomPlayer.make;window.VenomPlayer.make=function(s,o){__stripAdKeys(o);return _vm?_vm.apply(this,arguments):null;};}}catch(e){}" +
+            "window.__cinemaPljsInstances=window.__cinemaPljsInstances||[];" +
+            "try{var _wrapPljs=function(Orig){if(!Orig||Orig.__cinemaWrapped)return Orig;var W=function(cfg){__stripAdKeys(cfg);var inst=new Orig(cfg);try{window.__cinemaPljsInstances.push(inst);}catch(e){}return inst;};W.prototype=Orig.prototype;W.__cinemaWrapped=true;return W;};var _pljsVal=window.Playerjs?_wrapPljs(window.Playerjs):undefined;Object.defineProperty(window,'Playerjs',{get:function(){return _pljsVal;},set:function(fn){_pljsVal=_wrapPljs(fn);},configurable:true});}catch(e){}" +
             "try{window.open=function(){return null;};}catch(e){}" +
             "var isSubframe=(window!==window.top);" +
             "var audioCtx=null,gainNode=null,hookedVideo=null;" +
@@ -594,6 +609,10 @@ public class MainActivity extends BridgeActivity {
             "  try{" +
             "    var skipBtns=document.querySelectorAll('.pljs-skip, .vjs-skip-button, .jw-skipIcon, .jw-skip, [class*=\"skip-ad\"], [id*=\"skip-ad\"], [class*=\"ad-skip\"]');" +
             "    for(var i=0;i<skipBtns.length;i++){var sb=skipBtns[i];if(sb&&sb.offsetParent!==null){try{sb.click();}catch(e){}}}" +
+            "    var allBtns=document.querySelectorAll('button, div, span, a');" +
+            "    for(var b=0;b<allBtns.length&&b<160;b++){var txt=(allBtns[b].textContent||'').trim();if(txt.length>=4&&txt.length<=28&&/^(пропустить рекламу|пропустити рекламу|skip ad|skip ads|пропустить|пропустити|закрыть рекламу|закрити рекламу)/i.test(txt)){try{allBtns[b].click();}catch(e){}}}" +
+            "    var adCont=document.querySelector('.vjs-ad-playing, .jw-flag-ads, [class*=\"pljs-ad\"], [class*=\"preroll\"]');" +
+            "    if(adCont){var av=adCont.querySelector('video')||getActiveVideo();if(av&&isFinite(av.duration)&&av.duration>1&&av.duration<120&&av.currentTime<av.duration-0.4){try{av.muted=true;av.currentTime=av.duration-0.15;}catch(e){}}}" +
             "    var links=document.querySelectorAll('a[target=\"_blank\"]');" +
             "    for(var l=0;l<links.length;l++){var r=links[l].getBoundingClientRect();if(r.width>window.innerWidth*0.6&&r.height>window.innerHeight*0.6&&!links[l].querySelector('video')){links[l].style.display='none';links[l].style.pointerEvents='none';}}" +
             "  }catch(e){}" +
@@ -775,6 +794,19 @@ public class MainActivity extends BridgeActivity {
             "        fireFullTapOnElement(qNodes[qi]);break;" +
             "      }" +
             "    }" +
+            "  }" +
+            "  else if(cmd==='setEpisode'){" +
+            "    var tS=Number(d.season)||1,tE=Number(d.episode)||1;" +
+            "    try{" +
+            "      var sEl=document.querySelector('.b-simple_season__item[data-id=\"'+tS+'\"]');" +
+            "      if(sEl)fireFullTapOnElement(sEl);" +
+            "      setTimeout(function(){" +
+            "        var eEl=document.querySelector('.b-simple_episode__item[data-episode_id=\"'+tE+'\"]');" +
+            "        if(eEl){fireFullTapOnElement(eEl);return;}" +
+            "        var insts=window.__cinemaPljsInstances||[];" +
+            "        for(var pi=0;pi<insts.length;pi++){try{if(insts[pi]&&typeof insts[pi].api==='function'){var pl=insts[pi].api('playlist');if(Array.isArray(pl)){for(var k=0;k<pl.length;k++){var it=pl[k];var lb=String((it&&it.title)||'');if(new RegExp('(^|\\\\D)'+tE+'(\\\\D|$)').test(lb)){insts[pi].api('play',it.id||k);return;}}}}}catch(ex){}}" +
+            "      },120);" +
+            "    }catch(e){}" +
             "  }" +
             "  else if(cmd==='openInternalMenu'){" +
             "    var gear=document.querySelector('[class*=\"setting\"], [class*=\"gear\"], [class*=\"cog\"], .pljs-settings, .vjs-subs-caps-button, .jw-icon-settings');" +

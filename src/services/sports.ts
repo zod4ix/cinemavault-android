@@ -1261,9 +1261,51 @@ const ESPN_LEAGUES: Array<{
   },
   {
     sport: 'tennis',
-    league: 'Теніс • Світовий тур ATP / WTA',
-    badge: '🎾 Теніс • ATP / WTA',
+    league: 'Теніс • Світовий тур ATP',
+    badge: '🎾 Теніс • ATP',
     path: 'tennis/atp',
+  },
+  {
+    sport: 'tennis',
+    league: 'Теніс • Світовий тур WTA',
+    badge: '🎾 Теніс • WTA',
+    path: 'tennis/wta',
+  },
+  {
+    sport: 'football',
+    league: 'Футбол • Ередивізі Нідерландів',
+    badge: '⚽ Футбол • Ередивізі',
+    path: 'soccer/ned.1',
+  },
+  {
+    sport: 'football',
+    league: 'Футбол • Ліга Португалії',
+    badge: '⚽ Футбол • Ліга Португалії',
+    path: 'soccer/por.1',
+  },
+  {
+    sport: 'football',
+    league: 'Футбол • MLS США',
+    badge: '⚽ Футбол • MLS',
+    path: 'soccer/usa.1',
+  },
+  {
+    sport: 'football',
+    league: 'Футбол • Кубок Англії (FA Cup)',
+    badge: '⚽ Футбол • FA Cup',
+    path: 'soccer/eng.fa',
+  },
+  {
+    sport: 'nba',
+    league: 'Баскетбол • WNBA',
+    badge: '🏀 Баскетбол • WNBA',
+    path: 'basketball/wnba',
+  },
+  {
+    sport: 'f1',
+    league: 'Мотоспорт • MotoGP',
+    badge: '🏍️ Мотоспорт • MotoGP',
+    path: 'racing/motogp',
   },
 ];
 
@@ -1430,6 +1472,18 @@ function buildMultiStreamsForEvent(opts: StreamBuilderOptions): SportStreamNode[
     }
 
     if (cleanKey) {
+      if (opts.vngStreamA) {
+        nodes.push({
+          id: `${opts.id}-sf-1080-bak`,
+          slot: 'C',
+          name: 'Потік C • StreamFree Live FHD (1080p)',
+          badge: 'LIVE • 1080p FHD',
+          quality: '1080p FHD',
+          mode: 'embed',
+          url: `https://strmfree.st/embed/${sfCat}/${cleanKey}1080p`,
+          isFreeVerified: true,
+        });
+      }
       nodes.push({
         id: `${opts.id}-sf-540`,
         slot: 'C',
@@ -2044,12 +2098,17 @@ export const sportsService = {
               existing.finishedAt = eventTs + expectedDurMs;
               existing.viewers = 0;
             }
+            const vngForSf =
+              vngGamesMap.get(sfMatch.stream_key.toLowerCase()) ||
+              vngGamesMap.get((sfMatch.name || '').toLowerCase());
             existing.streams = buildMultiStreamsForEvent({
               id: existing.id,
               sport: cfg.sport,
               status,
               streamFreeCat: sfMatch.category,
               streamKey: sfMatch.stream_key,
+              vngStreamA: vngForSf?.streams?.A?.url,
+              vngStreamB: vngForSf?.streams?.B?.url,
               replayUrls: cfg.sport === 'nba' ? nbaReplaysList : undefined,
               highlightIds: cfg.sport === 'nba' ? nbaHighlightIds : undefined,
             });

@@ -24,7 +24,48 @@ const isForeignTmdb = (media: MediaItem) => {
 };
 
 export const isSeriesLike = (media: MediaItem) =>
-  media.mediaType === 'tv' || media.mediaType === 'anime';
+  media.mediaType === 'tv' ||
+  media.mediaType === 'anime' ||
+  (media.mediaType === 'cartoon' &&
+    ((media.seasonsCount ?? 0) >= 1 || (media.episodesCount ?? 0) > 1));
+
+const EPISODE_PARAM_HOSTS = [
+  'ashdi.vip',
+  'zetvideo.net',
+  'tortuga',
+  'uakino',
+  'voidboost',
+  'kinogram.best',
+  'namy.ws',
+  'embess.ws',
+  'delivembd.ws',
+  'alloha',
+  'veoveo',
+  'kodik',
+];
+
+export function appendSeasonEpisodeToEmbedUrl(
+  rawUrl: string,
+  season: number,
+  episode: number,
+  isSeries: boolean
+): string {
+  if (!isSeries || !rawUrl) return rawUrl;
+  const normalized = rawUrl.startsWith('//') ? `https:${rawUrl}` : rawUrl;
+  const low = normalized.toLowerCase();
+  if (!EPISODE_PARAM_HOSTS.some((h) => low.includes(h))) {
+    return normalized;
+  }
+  try {
+    const u = new URL(normalized);
+    u.searchParams.set('season', String(Math.max(1, season || 1)));
+    u.searchParams.set('episode', String(Math.max(1, episode || 1)));
+    return u.toString();
+  } catch {
+    const sep = normalized.includes('?') ? '&' : '?';
+    return `${normalized}${sep}season=${Math.max(1, season || 1)}&episode=${Math.max(1, episode || 1)}`;
+  }
+}
 
 /** Synchronous best-known ids (cache → item fields). */
 export function getCachedIds(media: MediaItem): ResolvedIds {
@@ -123,6 +164,7 @@ const kinoboxLiveCache = new Map<string, StreamServer[]>();
 const uafixCache = new Map<string, StreamServer | null>();
 const uafixInflight = new Map<string, Promise<StreamServer | null>>();
 const uafixPageCache = new Map<string, string>();
+const uafixPrefetchedKeys = new Set<string>();
 
 const UAKINO_MIRRORS = [
   'https://uakino.best',
@@ -248,7 +290,7 @@ export async function resolveUafixServer(
             let score = 0;
             if (slug && tail.includes(slug)) score += 50;
             if (origSlug && tail.includes(origSlug)) score += 40;
-            if (series && url.includes('/serials/')) score += 40;
+            if (series && (url.includes('/serials/') || url.includes('/cartoons/') || url.includes('/anime/'))) score += 40;
             else if (!series && url.includes('/films/')) score += 30;
             if (media.year && tail.includes(String(media.year))) score += 20;
             return { url, score };
@@ -287,16 +329,26 @@ export async function resolveUafixServer(
           page.text.match(/https?:\/\/(?:zetvideo\.net|ashdi\.vip|tortuga\.[a-z]+)\/(?:vod|serial|embed)\/\d+[^"'\s<]*/i) ||
           page.text.match(/<iframe[^>]+src=["'](https?:\/\/[^"']*(?:zetvideo|ashdi|tortuga)[^"']*)["']/i);
         if (m) {
-          const embedUrl = m[1] || m[0];
+          const rawEmbedUrl = m[1] || m[0];
+          const normalizedEmbed = rawEmbedUrl.startsWith('//') ? `https:${rawEmbedUrl}` : rawEmbedUrl;
           const srv: StreamServer = {
             id: 'ua-uafix',
             name: '🇺🇦 UAFix • Українська озвучка (1080p)',
             badge: '🇺🇦 UAFix',
-            url: embedUrl.startsWith('//') ? `https:${embedUrl}` : embedUrl,
+            url: appendSeasonEpisodeToEmbedUrl(normalizedEmbed, season, episode, series),
             mode: 'embed',
             langs: ['UA', 'UK'],
           };
           uafixCache.set(cacheKey, srv);
+          if (series && episode < 100) {
+            const nextPrefetchKey = `${seriesKey}-s${season}e${episode + 1}`;
+            if (!uafixPrefetchedKeys.has(nextPrefetchKey)) {
+              uafixPrefetchedKeys.add(nextPrefetchKey);
+              setTimeout(() => {
+                resolveUafixServer(media, season, episode + 1).catch(() => null);
+              }, 250);
+            }
+          }
           return srv;
         }
       }
@@ -343,13 +395,32 @@ export async function resolveUaServer(
   const origSlug = slugify(origTitle);
   const series = isSeriesLike(media) || media.mediaType === 'cartoon';
   const cacheKey = `${media.id}-${slug || origSlug}-${media.year}-${season}`;
-  if (uaCache.has(cacheKey)) return uaCache.get(cacheKey)!;
+  const hasCachedUa = uaCache.has(cacheKey);
+  const cachedUafix = getCachedUafixServer(media, season, episode);
+  if (hasCachedUa && (cachedUafix !== null || uafixCache.has(`${media.id}-${slug || origSlug}-${media.year}-s${season}e${episode}`))) {
+    const baseCached = uaCache.get(cacheKey)!;
+    const picked = baseCached || cachedUafix;
+    return picked
+      ? { ...picked, url: appendSeasonEpisodeToEmbedUrl(picked.url, season, episode, series) }
+      : null;
+  }
 
-  const inflight = uaInflight.get(cacheKey);
+  const inflightKey = `${cacheKey}-e${episode}`;
+  const inflight = uaInflight.get(inflightKey);
   if (inflight) return inflight;
 
   const task = (async (): Promise<StreamServer | null> => {
     let result: StreamServer | null = null;
+    if (hasCachedUa) {
+      const [baseCached, uafixRes] = await Promise.all([
+        Promise.resolve(uaCache.get(cacheKey) || null),
+        resolveUafixServer(media, season, episode),
+      ]);
+      result = baseCached || uafixRes;
+      return result
+        ? { ...result, url: appendSeasonEpisodeToEmbedUrl(result.url, season, episode, series) }
+        : null;
+    }
     const extraLiveServers: StreamServer[] = [];
     const ids = await ensureIds(media);
 
@@ -523,16 +594,19 @@ export async function resolveUaServer(
       uakinoPromise,
       resolveUafixServer(media, season, episode),
     ]);
-    result = kbRes || uaRes || uafixRes;
-    uaCache.set(cacheKey, result);
-    return result;
+    const baseUa = kbRes || uaRes;
+    uaCache.set(cacheKey, baseUa);
+    result = baseUa || uafixRes;
+    return result
+      ? { ...result, url: appendSeasonEpisodeToEmbedUrl(result.url, season, episode, series) }
+      : null;
   })();
 
-  uaInflight.set(cacheKey, task);
+  uaInflight.set(inflightKey, task);
   try {
     return await task;
   } finally {
-    uaInflight.delete(cacheKey);
+    uaInflight.delete(inflightKey);
   }
 }
 
@@ -1025,7 +1099,10 @@ export function buildServers(
 
   const ua = getCachedUaServer(media, ctx.s);
   if (ua && !servers.some((s) => s.id === ua.id)) {
-    servers.push(ua);
+    servers.push({
+      ...ua,
+      url: appendSeasonEpisodeToEmbedUrl(ua.url, ctx.s, ctx.e, ctx.series),
+    });
   } else {
     const uaDef = PROVIDERS.find((p) => p.id === 'ua-ashdi');
     if (uaDef) {
@@ -1053,7 +1130,10 @@ export function buildServers(
   if (liveExtras && liveExtras.length > 0) {
     for (const ex of liveExtras) {
       if (!servers.some((s) => s.id === ex.id)) {
-        servers.push(ex);
+        servers.push({
+          ...ex,
+          url: appendSeasonEpisodeToEmbedUrl(ex.url, ctx.s, ctx.e, ctx.series),
+        });
       }
     }
   }

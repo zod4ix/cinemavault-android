@@ -125,7 +125,21 @@
                 otherUaUrls.push(rawUrl);
               }
             }
-            return ashdiUrls.concat(otherUaUrls);
+            var combined = ashdiUrls.concat(otherUaUrls);
+            if (season && episode) {
+              combined = combined.map(function (u) {
+                try {
+                  var parsed = new URL(u);
+                  parsed.searchParams.set('season', String(season));
+                  parsed.searchParams.set('episode', String(episode));
+                  return parsed.toString();
+                } catch (e) {
+                  var sep = u.indexOf('?') === -1 ? '?' : '&';
+                  return u + sep + 'season=' + encodeURIComponent(season) + '&episode=' + encodeURIComponent(episode);
+                }
+              });
+            }
+            return combined;
           })
           .catch(function () { if (tm) clearTimeout(tm); return []; });
       }

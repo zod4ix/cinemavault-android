@@ -37,6 +37,8 @@ import {
   resolveUaServer,
   probeServer,
   markServerDead,
+  isSeriesLike,
+  appendSeasonEpisodeToEmbedUrl,
   ServerHealth,
 } from '../services/servers';
 import { rememberWorkingServer } from '../services/rezka';
@@ -163,7 +165,10 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const userSelectedAudioTrackRef = useRef<number | null>(null);
   const preferredStreamLangRef = useRef<string>(language);
 
-  const isSeries = media.mediaType === 'tv' || media.mediaType === 'anime';
+  const isSeries =
+    isSeriesLike(media) ||
+    Boolean(initialSeason && initialSeason > 0) ||
+    Boolean(initialEpisode && initialEpisode > 0);
   const [activeSeason, setActiveSeason] = useState<number>(initialSeason || 1);
   const [activeEpisode, setActiveEpisode] = useState<number>(initialEpisode || 1);
   const [isLandscapeLocked, setIsLandscapeLocked] = useState<boolean>(false);
@@ -301,11 +306,28 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     };
   }, [media, activeSeason, activeEpisode, language]);
 
+  const lastUafixServerRef = useRef<StreamServer | null>(null);
+
   // Dynamically build all servers for current movie or season/episode sorted by active app language
   const availableServers = useMemo(() => {
     const list = buildServers(media, activeSeason, activeEpisode, language);
     const map = new Map<string, StreamServer>();
-    list.forEach((s) => map.set(s.id, s));
+    list.forEach((s) => {
+      if (s.id === 'ua-uafix') lastUafixServerRef.current = s;
+      map.set(s.id, s);
+    });
+
+    if (!map.has('ua-uafix') && lastUafixServerRef.current) {
+      map.set('ua-uafix', {
+        ...lastUafixServerRef.current,
+        url: appendSeasonEpisodeToEmbedUrl(
+          lastUafixServerRef.current.url,
+          activeSeason,
+          activeEpisode,
+          isSeries
+        ),
+      });
+    }
 
     if (initialServers && initialServers.length > 0) {
       initialServers.forEach((s) => {
@@ -792,8 +814,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       } else if (activeServer.langs?.includes('EN') && !activeServer.langs?.includes('UA')) {
         sendIframeCommand('preferLanguage', { lang: 'en' });
       }
+      if (isSeries) {
+        sendIframeCommand('setEpisode', { season: activeSeason, episode: activeEpisode });
+      }
     }
-  }, [effectiveEmbedUrl, activeServer?.id, language, sendIframeCommand]);
+  }, [effectiveEmbedUrl, activeServer?.id, language, isSeries, activeSeason, activeEpisode, sendIframeCommand]);
 
   // In-App Webtor P2P Torrent Streaming Engine
   useEffect(() => {
@@ -3675,6 +3700,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                   activeServer?.langs?.includes('UA');
                 if (isUa) {
                   sendIframeCommand('preferLanguage', { lang: 'ua' });
+                }
+                if (isSeries) {
+                  sendIframeCommand('setEpisode', {
+                    season: activeSeason,
+                    episode: activeEpisode,
+                  });
                 }
               }}
               onError={() => {

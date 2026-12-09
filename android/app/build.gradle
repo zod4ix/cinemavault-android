@@ -1,6 +1,6 @@
 apply plugin: 'com.android.application'
 
-def pkgVersionName = "3.8.0"
+def pkgVersionName = "3.8.1"
 try {
     def pkgFile = file('../../package.json')
     if (pkgFile.exists()) {
