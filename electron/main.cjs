@@ -82,6 +82,9 @@ const TRUSTED_EXTERNAL_DOMAINS = [
   'buymeacoffee.com',
   'aistudio.google.com',
   'console.groq.com',
+  'openrouter.ai',
+  'platform.openai.com',
+  'crypt.bot',
 ];
 
 // Network-level AdBlock & Anti-Popunder filter list for streaming balancers & sports embeds
@@ -1083,6 +1086,7 @@ function setupIpcHandlers() {
       (url.startsWith('http://') ||
         url.startsWith('https://') ||
         url.startsWith('mailto:') ||
+        url.startsWith('tg:') ||
         url.startsWith('viber:'))
     ) {
       shell.openExternal(url).catch(() => {});

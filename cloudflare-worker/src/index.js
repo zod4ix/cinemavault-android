@@ -380,23 +380,20 @@ async function handleCreateCardCheckout(request, env, originUrl) {
   }
 
   const planId = body.planId === '1y' ? '1y' : '2m';
+  const payMethod = String(body.payMethod || 'auto').trim().toLowerCase(); // 'auto' | 'tg_stars' | 'crypto' | 'mono' | 'card_manual'
   const customerName = String(body.customerName || '').trim().slice(0, 100);
   const contact = String(body.contact || '').trim().slice(0, 120);
   const note = String(body.note || '').trim().slice(0, 200);
   const cardVariant = body.cardVariant === 'card2' ? 'card2' : 'card1';
   const deviceId = String(body.deviceId || '').trim().slice(0, 80);
 
-  if (!customerName && !contact) {
-    return jsonRes(
-      { ok: false, error: 'Введіть ваше ім’я та Email або @Telegram для отримання ключа.' },
-      400
-    );
-  }
-
   const reqId = `REQ-${Date.now().toString(36).toUpperCase()}`;
   const amountUsd = planId === '1y' ? Number(env.PLAN_1Y_PRICE_USD || 50) : Number(env.PLAN_2M_PRICE_USD || 10);
+  const stars2m = Math.max(1, Number((await getBotConfig(env, 'stars_2m', '500')) || 500));
+  const stars1y = Math.max(1, Number((await getBotConfig(env, 'stars_1y', '2500')) || 2500));
+  const starsAmount = planId === '1y' ? stars1y : stars2m;
   const now = Date.now();
-  const combinedContact = [customerName, contact].filter(Boolean).join(' • ');
+  const combinedContact = [customerName, contact].filter(Boolean).join(' • ') || 'Клієнт з додатку';
 
   if (env.DB) {
     await env.DB.prepare(
@@ -417,9 +414,48 @@ async function handleCreateCardCheckout(request, env, originUrl) {
   const link1y = `${originUrl}/admin/action?req=${encodeURIComponent(reqId)}&op=approve_1y&sig=${sig1y}`;
   const linkRej = `${originUrl}/admin/action?req=${encodeURIComponent(reqId)}&op=reject&sig=${sigRej}`;
 
-  // 0. Monobank Acquiring 100% Automatic Card / Apple Pay / Google Pay Invoice
+  // 0a. Telegram Crypto Wallet (@CryptoBot Crypto Pay API — USDT / TON / BTC) if requested or configured
+  const cryptoToken = (await getBotConfig(env, 'crypto_pay_token', '')) || env.CRYPTO_PAY_TOKEN || '';
+  if (cryptoToken && (payMethod === 'crypto' || payMethod === 'ton' || payMethod === 'usdt')) {
+    try {
+      const cRes = await fetch('https://pay.crypt.bot/api/createInvoice', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Crypto-Pay-API-Token': cryptoToken,
+        },
+        body: JSON.stringify({
+          currency_type: 'fiat',
+          fiat: 'USD',
+          accepted_assets: 'USDT,TON,USDC,BTC,ETH',
+          amount: String(amountUsd),
+          description: `VIP Кінозал 18+ (${planId === '1y' ? '1 Рік • 365 днів' : '2 Місяці • 60 днів'}, до 2 пристроїв) — ${reqId}`,
+          payload: JSON.stringify({ reqId, planId, deviceId }),
+          expires_in: 3600,
+        }),
+      });
+      const cJson = await cRes.json().catch(() => null);
+      const invUrl = cJson?.result?.bot_invoice_url || cJson?.result?.pay_url;
+      const invId = cJson?.result?.invoice_id;
+      if (cJson?.ok && invUrl && invId) {
+        if (env.DB) {
+          await env.DB.prepare('UPDATE payment_requests SET card_variant = ? WHERE id = ?')
+            .bind(`crypto:${invId}`, reqId)
+            .run();
+        }
+        return jsonRes({
+          ok: true,
+          mode: 'crypto_invoice',
+          checkoutUrl: invUrl,
+          requestId: reqId,
+        });
+      }
+    } catch {}
+  }
+
+  // 0b. Monobank Acquiring 100% Automatic Card / Apple Pay / Google Pay Invoice
   const monoToken = (await getBotConfig(env, 'mono_token', '')) || env.MONOBANK_TOKEN || '';
-  if (monoToken) {
+  if (monoToken && (payMethod === 'auto' || payMethod === 'mono')) {
     const uah2m = Math.max(10, Number((await getBotConfig(env, 'mono_uah_2m', '420')) || 420));
     const uah1y = Math.max(50, Number((await getBotConfig(env, 'mono_uah_1y', '2050')) || 2050));
     const amountUah = planId === '1y' ? uah1y : uah2m;
@@ -458,19 +494,23 @@ async function handleCreateCardCheckout(request, env, originUrl) {
     } catch {}
   }
 
-  // 1. Real Telegram Bot Payments API (Visa / Mastercard / GPay / Apple Pay via BotFather provider_token)
-  const payBotToken = (await getBotConfig(env, 'vip_pay_bot_token', '')) || env.VIP_PAYMENT_BOT_TOKEN || '';
+  // 1a. Real Telegram Bot Payments API (Fiat Card via BotFather provider_token if configured)
+  const payBotToken =
+    (await getBotConfig(env, 'vip_pay_bot_token', '')) ||
+    env.VIP_PAYMENT_BOT_TOKEN ||
+    env.TELEGRAM_BOT_TOKEN ||
+    '';
   const providerToken = (await getBotConfig(env, 'tg_provider_token', '')) || env.TELEGRAM_PROVIDER_TOKEN || '';
   const currency = ((await getBotConfig(env, 'pay_currency', 'USD')) || 'USD').toUpperCase();
 
-  if (payBotToken && providerToken) {
+  if (payBotToken && providerToken && payMethod !== 'tg_stars') {
     const amountMinor =
       currency === 'UAH'
         ? Math.round((planId === '1y' ? 2050 : 415) * 100)
         : Math.round(amountUsd * 100);
     const inv = await tgCallWithToken(payBotToken, 'createInvoiceLink', {
       title: `VIP Кінозал 18+ (${planId === '1y' ? '1 Рік' : '2 Місяці'})`,
-      description: `Повний доступ до VIP Кінозалу CinemaVault PRO. Замовлення ${reqId}.`,
+      description: `Повний доступ до VIP Кінозалу CinemaVault PRO (до 2 пристроїв). Замовлення ${reqId}.`,
       payload: JSON.stringify({ reqId, planId, deviceId }),
       provider_token: providerToken,
       currency,
@@ -483,21 +523,42 @@ async function handleCreateCardCheckout(request, env, originUrl) {
     });
 
     if (inv?.ok && inv?.result) {
-      await tgCall(env, 'sendMessage', {
-        chat_id: adminId,
-        parse_mode: 'HTML',
-        disable_web_page_preview: true,
-        text: [
-          `💳 <b>ВІДКРИТО TELEGRAM-ОПЛАТУ КАРТКОЮ (${reqId})</b>`,
-          `💰 Тариф: <b>${planId === '1y' ? '1 рік ($50)' : '2 місяці ($10)'}</b>`,
-          `👤 Клієнт: <code>${escapeHtml(combinedContact)}</code>`,
-          `⏳ Після оплати карткою у Telegram ключ видасться автоматично.`,
-        ].join('\n'),
-      });
       return jsonRes({
         ok: true,
         mode: 'telegram_invoice',
         checkoutUrl: inv.result,
+        requestId: reqId,
+      });
+    }
+  }
+
+  // 1b. Built-in 100% Automatic Telegram Wallet / Stars Checkout (Visa / Mastercard / Apple Pay / Google Pay -> Telegram TON Balance!)
+  if (payBotToken && payMethod !== 'card_manual') {
+    const starsInv = await tgCallWithToken(payBotToken, 'createInvoiceLink', {
+      title: `VIP Кінозал 18+ • ${planId === '1y' ? '1 Рік (365 днів)' : '2 Місяці (60 днів)'}`,
+      description: `Доступ до VIP Кінозалу CinemaVault PRO на 2 пристрої. Оплата карткою Visa/Mastercard/Apple/Google Pay через Telegram. Ключ видається автоматично! (${reqId})`,
+      payload: JSON.stringify({ reqId, planId, deviceId }),
+      provider_token: '',
+      currency: 'XTR',
+      prices: [
+        {
+          label: planId === '1y' ? `VIP 1 Рік ($${amountUsd})` : `VIP 2 Місяці ($${amountUsd})`,
+          amount: starsAmount,
+        },
+      ],
+    });
+
+    if (starsInv?.ok && starsInv?.result) {
+      if (env.DB) {
+        await env.DB.prepare('UPDATE payment_requests SET card_variant = ? WHERE id = ?')
+          .bind(`xtr:${starsAmount}`, reqId)
+          .run();
+      }
+      return jsonRes({
+        ok: true,
+        mode: 'telegram_stars',
+        checkoutUrl: starsInv.result,
+        starsAmount,
         requestId: reqId,
       });
     }
@@ -607,15 +668,21 @@ async function handleMonobankWebhook(request, env) {
   return jsonRes({ ok: true });
 }
 
-async function handleTelegramPaymentWebhook(request, env) {
+async function handleTelegramPaymentWebhook(request, env, originUrl = '') {
   let update = {};
   try {
     update = await request.json();
   } catch {
     return jsonRes({ ok: true });
   }
-  const payBotToken = (await getBotConfig(env, 'vip_pay_bot_token', '')) || env.VIP_PAYMENT_BOT_TOKEN || env.TELEGRAM_BOT_TOKEN || '';
+  const payBotToken =
+    (await getBotConfig(env, 'vip_pay_bot_token', '')) ||
+    env.VIP_PAYMENT_BOT_TOKEN ||
+    env.TELEGRAM_BOT_TOKEN ||
+    '';
+  const adminId = String(env.ADMIN_CHAT_ID || '420594878');
 
+  // 1. Pre-checkout confirmation (<1s required by Telegram)
   if (update.pre_checkout_query?.id) {
     await tgCallWithToken(payBotToken, 'answerPreCheckoutQuery', {
       pre_checkout_query_id: update.pre_checkout_query.id,
@@ -624,6 +691,7 @@ async function handleTelegramPaymentWebhook(request, env) {
     return jsonRes({ ok: true });
   }
 
+  // 2. Automatic key issuance on successful Telegram Stars or Fiat Card payment
   const sp = update.message?.successful_payment;
   if (sp) {
     let meta = {};
@@ -632,28 +700,93 @@ async function handleTelegramPaymentWebhook(request, env) {
     } catch {}
     const reqId = String(meta.reqId || `TG-${Date.now().toString(36).toUpperCase()}`);
     const planId = meta.planId === '1y' ? '1y' : '2m';
-    const { keyCode, durationDays } = await issueAccessKey(env, planId, 'tg-card-pay', reqId);
+    const isStars = String(sp.currency || '').toUpperCase() === 'XTR';
+    const paidDisplay = isStars
+      ? `${Number(sp.total_amount || 0)} ⭐ (~$${planId === '1y' ? 50 : 10})`
+      : `${(Number(sp.total_amount || 0) / 100).toFixed(2)} ${sp.currency}`;
 
-    if (env.DB && meta.reqId) {
-      await env.DB.prepare('UPDATE payment_requests SET status = ?, issued_key = ?, updated_at = ? WHERE id = ?')
-        .bind('approved', keyCode, Date.now(), meta.reqId)
-        .run();
-    }
+    const keyCode = await approveAndReportAutoDeal(
+      env,
+      reqId,
+      planId,
+      isStars ? 'Telegram Stars / Картка' : 'Telegram Card Pay',
+      paidDisplay
+    );
+
+    const finalKey =
+      keyCode || (await issueAccessKey(env, planId, 'tg-auto-pay', reqId)).keyCode;
+    const durationDays = planId === '1y' ? 365 : 60;
 
     if (update.message?.chat?.id) {
       await tgCallWithToken(payBotToken, 'sendMessage', {
         chat_id: update.message.chat.id,
         parse_mode: 'HTML',
-        text: `🎉 <b>Оплата пройшла успішно!</b>\n\nВаш VIP-ключ (${durationDays} днів):\n<code>${escapeHtml(keyCode)}</code>\n\nДодаток CinemaVault PRO вже розблоковано автоматично (або вставте цей ключ вручну).`,
+        text: [
+          `🎉 <b>Оплата успішна! Доступ до VIP Кінозалу 18+ відкрито!</b>`,
+          ``,
+          `🔑 Ваш персональний ключ (${durationDays} днів, до 2 пристроїв):`,
+          `<code>${escapeHtml(finalKey)}</code>`,
+          ``,
+          `✨ Поверніться в додаток <b>CinemaVault PRO</b> — доступ уже активувався автоматично (або вставте цей ключ на другому пристрої).`,
+        ].join('\n'),
       });
     }
+    return jsonRes({ ok: true });
+  }
 
-    const adminId = String(env.ADMIN_CHAT_ID || '420594878');
-    await tgCall(env, 'sendMessage', {
-      chat_id: adminId,
-      parse_mode: 'HTML',
-      text: `💰 <b>АВТОМАТИЧНА ОПЛАТА КАРТКОЮ (${reqId})</b>\nТариф: <b>${planId === '1y' ? '1 рік' : '2 міс'}</b> • Сума: ${(Number(sp.total_amount || 0) / 100).toFixed(2)} ${escapeHtml(sp.currency)}\n🔑 Видано ключ: <code>${escapeHtml(keyCode)}</code>`,
-    });
+  // 3. Private Owner Commands ONLY (strangers cannot access any bot commands!)
+  const msg = update.message;
+  const chatId = String(msg?.chat?.id || '');
+  const text = String(msg?.text || '').trim();
+  if (chatId && chatId === adminId && text.startsWith('/')) {
+    const secret = env.ADMIN_SECRET || env.TELEGRAM_BOT_TOKEN || '';
+    if (text === '/vip' || text === '/admin') {
+      const panelUrl = `${originUrl || 'https://cinemavault-velvet-hub.zod4ix.workers.dev'}/admin/panel?token=${encodeURIComponent(secret)}`;
+      await tgCall(env, 'sendMessage', {
+        chat_id: adminId,
+        parse_mode: 'HTML',
+        text: [
+          `👑 <b>Керування VIP Кінозалом 18+</b>`,
+          `• Авто-оплата через <b>Telegram Stars / Картки → Баланс TON</b> вже активна!`,
+          `• Швидкі команди:`,
+          `  <code>/gen2m</code> — видати ключ на 2 міс ($10)`,
+          `  <code>/gen1y</code> — видати ключ на 1 рік ($50)`,
+          `  <code>/setcrypto ТОКЕН</code> — підключити @CryptoBot (USDT / TON)`,
+          `  <code>/setstars 500 2500</code> — змінити ціну в Stars (2 міс / 1 рік)`,
+          ``,
+          `⚙️ <a href="${panelUrl}">Відкрити веб-адмінку VIP Кінозалу</a>`,
+        ].join('\n'),
+      });
+    } else if (text === '/gen2m' || text === '/gen1y') {
+      const { keyCode, durationDays } = await issueAccessKey(
+        env,
+        text === '/gen1y' ? '1y' : '2m',
+        'owner-bot',
+        'manual'
+      );
+      await tgCall(env, 'sendMessage', {
+        chat_id: adminId,
+        parse_mode: 'HTML',
+        text: `🔑 Згенеровано ключ (${durationDays} дн., до 2 пристроїв):\n<code>${escapeHtml(keyCode)}</code>`,
+      });
+    } else if (text.startsWith('/setcrypto ')) {
+      const tok = text.slice('/setcrypto '.length).trim();
+      await setBotConfig(env, 'crypto_pay_token', tok);
+      await tgCall(env, 'sendMessage', {
+        chat_id: adminId,
+        text: '✅ Токен @CryptoBot (USDT/TON) збережено! Кнопка крипто-гаманця активна в додатку.',
+      });
+    } else if (text.startsWith('/setstars ')) {
+      const parts = text.split(/\s+/);
+      const s2 = Math.max(1, parseInt(parts[1] || '500', 10));
+      const s1 = Math.max(1, parseInt(parts[2] || '2500', 10));
+      await setBotConfig(env, 'stars_2m', String(s2));
+      await setBotConfig(env, 'stars_1y', String(s1));
+      await tgCall(env, 'sendMessage', {
+        chat_id: adminId,
+        text: `✅ Ціни в Telegram Stars оновлено: 2 міс = ${s2} ⭐, 1 рік = ${s1} ⭐.`,
+      });
+    }
   }
 
   return jsonRes({ ok: true });
@@ -674,6 +807,9 @@ async function handleAdminPanel(request, url, env, originUrl) {
       await setBotConfig(env, 'mono_token', String(form.get('mono_token') || '').trim());
       await setBotConfig(env, 'mono_uah_2m', String(form.get('mono_uah_2m') || '420').trim());
       await setBotConfig(env, 'mono_uah_1y', String(form.get('mono_uah_1y') || '2050').trim());
+      await setBotConfig(env, 'crypto_pay_token', String(form.get('crypto_pay_token') || '').trim());
+      await setBotConfig(env, 'stars_2m', String(form.get('stars_2m') || '500').trim());
+      await setBotConfig(env, 'stars_1y', String(form.get('stars_1y') || '2500').trim());
       await setBotConfig(env, 'card_1', String(form.get('card_1') || '').trim());
       await setBotConfig(env, 'card_2', String(form.get('card_2') || '').trim());
       await setBotConfig(env, 'support_tg', String(form.get('support_tg') || '').trim());
@@ -682,18 +818,18 @@ async function handleAdminPanel(request, url, env, originUrl) {
       await setBotConfig(env, 'vip_pay_bot_token', String(form.get('vip_pay_bot_token') || '').trim());
       await setBotConfig(env, 'tg_provider_token', String(form.get('tg_provider_token') || '').trim());
       await setBotConfig(env, 'pay_currency', String(form.get('pay_currency') || 'USD').trim().toUpperCase());
-      notice = '✅ Налаштування авто-оплати (Monobank / Telegram Pay / Картки) збережено!';
+      notice = '✅ Налаштування авто-оплати (Telegram Stars / CryptoBot / Monobank / Картки) збережено!';
     } else if (act === 'set_webhook') {
-      const payToken = (await getBotConfig(env, 'vip_pay_bot_token', '')) || '';
+      const payToken = (await getBotConfig(env, 'vip_pay_bot_token', '')) || env.TELEGRAM_BOT_TOKEN || '';
       if (!payToken) {
-        notice = '⚠️ Спочатку введіть токен окремого VIP-бота для оплат!';
+        notice = '⚠️ Токен бота не знайдено!';
       } else {
         const hookRes = await tgCallWithToken(payToken, 'setWebhook', {
           url: `${originUrl}/api/vip/tg-payment-webhook`,
           allowed_updates: ['pre_checkout_query', 'message'],
         });
         notice = hookRes?.ok
-          ? '✅ Telegram Card Webhook активовано! Оплати карткою тепер автоматично видають ключі.'
+          ? '✅ Telegram Payment Webhook активовано! Оплати автоматично видають ключі.'
           : `⚠️ Помилка webhook: ${escapeHtml(hookRes?.description || 'невідома')}`;
       }
     } else if (act === 'gen_2m' || act === 'gen_1y') {
@@ -713,6 +849,9 @@ async function handleAdminPanel(request, url, env, originUrl) {
   const monoTok = await getBotConfig(env, 'mono_token', '');
   const mono2m = await getBotConfig(env, 'mono_uah_2m', '420');
   const mono1y = await getBotConfig(env, 'mono_uah_1y', '2050');
+  const cryptoTok = await getBotConfig(env, 'crypto_pay_token', '');
+  const stars2m = await getBotConfig(env, 'stars_2m', '500');
+  const stars1y = await getBotConfig(env, 'stars_1y', '2500');
   const pl2m = await getBotConfig(env, 'payment_link_2m', '');
   const pl1y = await getBotConfig(env, 'payment_link_1y', '');
   const payBot = await getBotConfig(env, 'vip_pay_bot_token', '');
@@ -727,7 +866,21 @@ async function handleAdminPanel(request, url, env, originUrl) {
       ${notice ? `<div style="padding:12px 16px;border-radius:12px;background:#064e3b;border:1px solid #10b981;margin-bottom:18px">${notice}</div>` : ''}
       <form method="POST" style="display:flex;flex-direction:column;gap:14px;background:#140918;padding:20px;border-radius:16px;border:1px solid #fbbf2440">
         <input type="hidden" name="act" value="save_cards" />
-        <h3 style="margin:0;color:#34d399">1. Авто-оплата Monobank Acquiring (Visa / Mastercard / Apple & Google Pay)</h3>
+        <h3 style="margin:0;color:#fbbf24">0. Авто-оплата Telegram Stars + Картка → Баланс TON (Активна!)</h3>
+        <p style="margin:0;font-size:12px;color:#cbd5e1">Клієнт натискає «Оплатити карткою в Telegram» → оплачує карткою Visa/MC/Apple/Google Pay або зірками → кошти падають на ваш баланс Telegram (вивід у TON-гаманець), а ключ видається за 1 секунду автоматично!</p>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+          <label><b>Ціна 2 міс ($10) у Stars ⭐:</b>
+            <input name="stars_2m" value="${escapeHtml(stars2m)}" placeholder="500" style="width:100%;box-sizing:border-box;margin-top:6px;padding:10px;border-radius:10px;border:1px solid #475569;background:#09050e;color:#fff" />
+          </label>
+          <label><b>Ціна 1 рік ($50) у Stars ⭐:</b>
+            <input name="stars_1y" value="${escapeHtml(stars1y)}" placeholder="2500" style="width:100%;box-sizing:border-box;margin-top:6px;padding:10px;border-radius:10px;border:1px solid #475569;background:#09050e;color:#fff" />
+          </label>
+        </div>
+        <label><b>💎 Токен @CryptoBot (Crypto Pay API — для прямих оплат USDT / TON у крипто-гаманець, опційно):</b>
+          <input name="crypto_pay_token" value="${escapeHtml(cryptoTok)}" placeholder="З @CryptoBot -> Crypto Pay -> Create App" style="width:100%;box-sizing:border-box;margin-top:6px;padding:10px;border-radius:10px;border:1px solid #475569;background:#09050e;color:#fff" />
+        </label>
+        <hr style="border-color:#ffffff1a;width:100%" />
+        <h3 style="margin:0;color:#34d399">1. Авто-оплата Monobank Acquiring (опційно)</h3>
         <p style="margin:0;font-size:12px;color:#cbd5e1">Найпростіший 100% автоматичний прийом: візьміть X-Token у <b>web.monobank.ua</b> → клієнт платить карткою → ключ видається автоматично, а вам приходить звіт у Telegram.</p>
         <label><b>🏦 Monobank Acquiring X-Token:</b>
           <input name="mono_token" value="${escapeHtml(monoTok)}" placeholder="u..." style="width:100%;box-sizing:border-box;margin-top:6px;padding:10px;border-radius:10px;border:1px solid #475569;background:#09050e;color:#fff" />
@@ -1490,25 +1643,36 @@ export default {
         const supportTelegramUrl = await getBotConfig(env, 'support_tg', env.PUBLIC_SUPPORT_TG || '');
         const paymentLink2m = await getBotConfig(env, 'payment_link_2m', '');
         const paymentLink1y = await getBotConfig(env, 'payment_link_1y', '');
-        const payBotToken = (await getBotConfig(env, 'vip_pay_bot_token', '')) || env.VIP_PAYMENT_BOT_TOKEN || '';
+        const payBotToken =
+          (await getBotConfig(env, 'vip_pay_bot_token', '')) ||
+          env.VIP_PAYMENT_BOT_TOKEN ||
+          env.TELEGRAM_BOT_TOKEN ||
+          '';
         const providerToken = (await getBotConfig(env, 'tg_provider_token', '')) || env.TELEGRAM_PROVIDER_TOKEN || '';
+        const cryptoToken = (await getBotConfig(env, 'crypto_pay_token', '')) || env.CRYPTO_PAY_TOKEN || '';
         const currency = ((await getBotConfig(env, 'pay_currency', 'USD')) || 'USD').toUpperCase();
         const monoToken = (await getBotConfig(env, 'mono_token', '')) || env.MONOBANK_TOKEN || '';
+        const stars2m = Math.max(1, Number((await getBotConfig(env, 'stars_2m', '500')) || 500));
+        const stars1y = Math.max(1, Number((await getBotConfig(env, 'stars_1y', '2500')) || 2500));
         return jsonRes({
           ok: true,
           card1,
           card2,
           supportTelegramUrl,
-          hasTelegramCardPay: Boolean(monoToken || (payBotToken && providerToken)),
-          hasAutoPayment: Boolean(monoToken || (payBotToken && providerToken)),
+          hasTelegramCardPay: Boolean(payBotToken || monoToken),
+          hasTelegramStarsPay: Boolean(payBotToken),
+          hasCryptoWalletPay: Boolean(cryptoToken),
+          hasAutoPayment: Boolean(payBotToken || monoToken || cryptoToken),
+          stars2m,
+          stars1y,
           paymentLink2m,
           paymentLink1y,
           currency,
           plans: [
-            { id: '2m', months: 2, days: 60, priceUsd: Number(env.PLAN_2M_PRICE_USD || 10) },
-            { id: '1y', months: 12, days: 365, priceUsd: Number(env.PLAN_1Y_PRICE_USD || 50) },
+            { id: '2m', months: 2, days: 60, priceUsd: Number(env.PLAN_2M_PRICE_USD || 10), stars: stars2m },
+            { id: '1y', months: 12, days: 365, priceUsd: Number(env.PLAN_1Y_PRICE_USD || 50), stars: stars1y },
           ],
-          hasCardsConfigured: Boolean(card1 || card2 || monoToken || (payBotToken && providerToken) || paymentLink2m || paymentLink1y),
+          hasCardsConfigured: Boolean(card1 || card2 || payBotToken || monoToken || cryptoToken || paymentLink2m || paymentLink1y),
         });
       }
 
@@ -1521,7 +1685,7 @@ export default {
       }
 
       if (path === '/api/vip/tg-payment-webhook' && request.method === 'POST') {
-        return handleTelegramPaymentWebhook(request, env);
+        return handleTelegramPaymentWebhook(request, env, originUrl);
       }
 
       if (path === '/api/vip/request-key' && request.method === 'POST') {
@@ -1535,6 +1699,34 @@ export default {
           .bind(id)
           .first();
         if (!row) return jsonRes({ ok: false, status: 'not_found' }, 404);
+        // Active poll backup for @CryptoBot (Telegram Crypto Pay) in case no webhook is set
+        if (row.status === 'pending' && String(row.card_variant || '').startsWith('crypto:')) {
+          const cryptoInvId = String(row.card_variant).slice(7);
+          const cryptoTok = (await getBotConfig(env, 'crypto_pay_token', '')) || env.CRYPTO_PAY_TOKEN || '';
+          if (cryptoTok && cryptoInvId) {
+            try {
+              const cRes = await fetch(
+                `https://pay.crypt.bot/api/getInvoices?invoice_ids=${encodeURIComponent(cryptoInvId)}`,
+                { headers: { 'Crypto-Pay-API-Token': cryptoTok } }
+              );
+              const cJson = await cRes.json().catch(() => null);
+              const inv = Array.isArray(cJson?.result?.items) ? cJson.result.items[0] : null;
+              if (inv?.status === 'paid') {
+                const paidAmt = `${inv.paid_amount || inv.amount} ${inv.paid_asset || inv.fiat || 'USD'}`;
+                const issuedKey = await approveAndReportAutoDeal(
+                  env,
+                  id,
+                  row.plan_id === '1y' ? '1y' : '2m',
+                  'Telegram Crypto Pay',
+                  paidAmt
+                );
+                if (issuedKey) {
+                  row = { ...row, status: 'approved', issued_key: issuedKey };
+                }
+              }
+            } catch {}
+          }
+        }
         // Active poll backup for Monobank Acquiring in case webhook hasn't arrived yet
         if (row.status === 'pending' && String(row.card_variant || '').startsWith('mono:')) {
           const monoInvId = String(row.card_variant).slice(5);

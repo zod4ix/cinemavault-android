@@ -17,6 +17,11 @@ export interface VipPaymentConfig {
   card2: string;
   supportTelegramUrl: string;
   hasTelegramCardPay?: boolean;
+  hasTelegramStarsPay?: boolean;
+  hasCryptoWalletPay?: boolean;
+  hasAutoPayment?: boolean;
+  stars2m?: number;
+  stars1y?: number;
   paymentLink2m?: string;
   paymentLink1y?: string;
   currency?: string;
@@ -24,8 +29,9 @@ export interface VipPaymentConfig {
 
 export interface VipCardCheckoutResult {
   ok: boolean;
-  mode?: 'telegram_invoice' | 'payment_link' | 'card_request';
+  mode?: 'telegram_stars' | 'telegram_invoice' | 'crypto_invoice' | 'payment_link' | 'card_request';
   checkoutUrl?: string;
+  starsAmount?: number;
   requestId?: string;
   error?: string;
 }
@@ -331,19 +337,34 @@ export async function fetchVipPaymentConfig(): Promise<VipPaymentConfig> {
         card2: cleanCard(data.card2),
         supportTelegramUrl: String(data.supportTelegramUrl || '').trim(),
         hasTelegramCardPay: Boolean(data.hasTelegramCardPay),
+        hasTelegramStarsPay: data.hasTelegramStarsPay !== false,
+        hasCryptoWalletPay: Boolean(data.hasCryptoWalletPay),
+        hasAutoPayment: data.hasAutoPayment !== false,
+        stars2m: Number(data.stars2m || 500),
+        stars1y: Number(data.stars1y || 2500),
         paymentLink2m: String(data.paymentLink2m || '').trim(),
         paymentLink1y: String(data.paymentLink1y || '').trim(),
         currency: String(data.currency || 'USD').trim(),
       };
     }
   } catch {}
-  return { card1: '', card2: '', supportTelegramUrl: '' };
+  return {
+    card1: '',
+    card2: '',
+    supportTelegramUrl: '',
+    hasTelegramCardPay: true,
+    hasTelegramStarsPay: true,
+    hasAutoPayment: true,
+    stars2m: 500,
+    stars1y: 2500,
+  };
 }
 
 export async function createVipCardCheckout(params: {
   planId: '2m' | '1y';
-  customerName: string;
-  contact: string;
+  payMethod?: 'auto' | 'tg_stars' | 'crypto' | 'mono' | 'card_manual';
+  customerName?: string;
+  contact?: string;
   note?: string;
   cardVariant?: 'card1' | 'card2';
 }): Promise<VipCardCheckoutResult> {
