@@ -3,7 +3,7 @@ main = "src/index.js"
 compatibility_date = "2025-02-01"
 
 [vars]
-TELEGRAM_BOT_USERNAME = "CinemaVaultVipBot"
+TELEGRAM_BOT_USERNAME = "vinegret_content_assistant_bot"
 ADMIN_CHAT_ID = "420594878"
 PLAN_2M_PRICE_USD = "10"
 PLAN_1Y_PRICE_USD = "50"
@@ -17,4 +17,4 @@ PLAN_1Y_PRICE_USD = "50"
 [[d1_databases]]
 binding = "DB"
 database_name = "cinemavault-vip"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "61666687-94a2-4607-be28-02005b3244cb"

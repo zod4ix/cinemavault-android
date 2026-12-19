@@ -257,37 +257,189 @@ function mapEpornerVideo(v, isAnimation = false) {
 }
 
 async function fetchEpornerFullMovies({ query = '', genre = 'all', page = 1, order = 'top-weekly' }) {
-  const isAnim = genre === 'hentai' || genre === 'animation3d';
-  const minLengthSec = isAnim ? 1100 : 2400; // Strictly >= 40 min for movies, >= 18 min for hentai/animation!
-  const q = query.trim()
-    ? isAnim
-      ? `${query.trim()} hentai`
-      : query.trim()
-    : GENRE_QUERIES[genre] || GENRE_QUERIES.all;
+  try {
+    const isAnim = genre === 'hentai' || genre === 'animation3d';
+    const minLengthSec = isAnim ? 1100 : 2400;
+    const q = query.trim()
+      ? isAnim
+        ? `${query.trim()} hentai`
+        : query.trim()
+      : GENRE_QUERIES[genre] || GENRE_QUERIES.all;
 
-  const apiOrder =
-    order === 'year' ? 'latest' : order === 'rating' ? 'top-rated' : 'most-popular';
+    const apiOrder =
+      order === 'year' ? 'latest' : order === 'rating' ? 'top-rated' : 'most-popular';
 
-  const url = `https://www.eporner.com/api/v2/video/search/?query=${encodeURIComponent(
-    q
-  )}&per_page=40&page=${page}&thumbsize=big&order=${apiOrder}&gay=0&lq=0&format=json`;
+    const url = `https://www.eporner.com/api/v2/video/search/?query=${encodeURIComponent(
+      q
+    )}&per_page=40&page=${page}&thumbsize=big&order=${apiOrder}&gay=0&lq=0&format=json`;
 
-  const res = await fetch(url, {
-    headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/136.0.0.0 Safari/537.36',
-      Accept: 'application/json',
-    },
-  });
-  if (!res.ok) return [];
-  const data = await res.json();
-  const list = Array.isArray(data?.videos) ? data.videos : [];
-  return list
-    .filter((v) => Number(v.length_sec || 0) >= minLengthSec)
-    .map((v) => mapEpornerVideo(v, isAnim || /hentai|anime|3d|cartoon/i.test(String(v.title || '') + ' ' + String(v.keywords || ''))));
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/136.0.0.0 Safari/537.36',
+        Accept: 'application/json',
+      },
+    });
+    if (!res.ok) return [];
+    const text = await res.text();
+    const data = JSON.parse(text);
+    const list = Array.isArray(data?.videos) ? data.videos : [];
+    return list
+      .filter((v) => Number(v.length_sec || 0) >= minLengthSec)
+      .map((v) =>
+        mapEpornerVideo(
+          v,
+          isAnim || /hentai|anime|3d|cartoon/i.test(String(v.title || '') + ' ' + String(v.keywords || ''))
+        )
+      );
+  } catch {
+    return [];
+  }
+}
+
+function parseDurationMinutes(durStr) {
+  const parts = String(durStr || '')
+    .split(':')
+    .map((n) => parseInt(n, 10))
+    .filter((n) => Number.isFinite(n));
+  if (parts.length === 3) return parts[0] * 60 + parts[1];
+  if (parts.length === 2) return parts[0];
+  return 0;
+}
+
+async function fetchRedTubeFullMovies({ query = '', genre = 'all', page = 1, order = 'popularity' }) {
+  try {
+    const isAnim = genre === 'hentai' || genre === 'animation3d';
+    const minMinutes = isAnim ? 10 : 40;
+    const q = query.trim()
+      ? isAnim
+        ? `${query.trim()} hentai`
+        : query.trim()
+      : genre === 'hentai'
+        ? 'hentai'
+        : genre === 'animation3d'
+          ? '3d hentai'
+          : GENRE_QUERIES[genre] || 'full movie';
+    const ordering = order === 'year' ? 'newest' : order === 'rating' ? 'rating' : 'mostviewed';
+    const url = `https://api.redtube.com/?data=redtube.Videos.searchVideos&output=json&search=${encodeURIComponent(
+      q
+    )}&thumbsize=big&ordering=${ordering}&page=${page}`;
+
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/136.0.0.0 Safari/537.36',
+        Accept: 'application/json',
+      },
+    });
+    if (!res.ok) return [];
+    const text = await res.text();
+    const data = JSON.parse(text);
+    const list = Array.isArray(data?.videos) ? data.videos : [];
+    const out = [];
+    for (const entry of list) {
+      const v = entry?.video;
+      if (!v || !v.video_id) continue;
+      const mins = parseDurationMinutes(v.duration);
+      if (mins < minMinutes) continue;
+      const title = String(v.title || 'Feature Film').trim();
+      const rawTags = Array.isArray(v.tags) ? v.tags.map((t) => t.tag_name).filter(Boolean).slice(0, 3) : [];
+      const ratingNum = Math.min(9.9, Math.max(7.1, (Number(v.rating || 78) / 10)));
+      const yearMatch = String(v.publish_date || '').match(/(\d{4})/);
+      const year = yearMatch ? parseInt(yearMatch[1], 10) : 2024;
+      const animFlag = isAnim || /hentai|anime|3d|cartoon/i.test(`${title} ${rawTags.join(' ')}`);
+
+      out.push({
+        id: `vip-rt-${v.video_id}`,
+        externalId: `rt-${v.video_id}`,
+        title,
+        originalTitle: title,
+        overview: `Повнометражна картина (${mins} хв) • Прямий високошвидкісний потік HD/4K без обмежень.`,
+        posterPath: v.default_thumb || v.thumb || '',
+        backdropPath: v.default_thumb || v.thumb || '',
+        releaseDate: v.publish_date ? String(v.publish_date).slice(0, 10) : `${year}-01-01`,
+        year,
+        rating: Math.round(ratingNum * 10) / 10,
+        voteCount: Number(v.views || 15000),
+        mediaType: animFlag ? 'cartoon' : 'movie',
+        genres: animFlag ? ['Анімація 18+', 'Хентай', ...rawTags.slice(0, 1)] : ['Повний фільм 18+', ...rawTags.slice(0, 2)],
+        duration: mins,
+        quality: /4k|2160/i.test(title) ? '4K HDR' : '1080p Ultra',
+        embedUrl: v.embed_url || `https://embed.redtube.com/?id=${v.video_id}`,
+        watchPageUrl: v.url || '',
+        isVelvetVip: true,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchCombinedVipCatalog(opts) {
+  const [rtList, epList] = await Promise.all([
+    fetchRedTubeFullMovies(opts),
+    fetchEpornerFullMovies(opts),
+  ]);
+  const seen = new Set();
+  const merged = [];
+  for (const item of [...epList, ...rtList]) {
+    const key = String(item.title || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 32);
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    merged.push(item);
+  }
+  return merged;
 }
 
 async function extractDirectStreams(videoId) {
-  const embedUrl = `https://www.eporner.com/embed/${encodeURIComponent(videoId)}/`;
+  const rawId = String(videoId || '').trim();
+  if (rawId.startsWith('rt-') || rawId.startsWith('vip-rt-')) {
+    const rtId = rawId.replace(/^(vip-)?rt-/, '');
+    const embedUrl = `https://embed.redtube.com/?id=${encodeURIComponent(rtId)}`;
+    try {
+      const embedRes = await fetch(embedUrl, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/136.0.0.0 Safari/537.36',
+          Referer: 'https://www.redtube.com/',
+        },
+      });
+      const html = await embedRes.text();
+      const streams = [];
+      const seenUrls = new Set();
+      const pushStream = (rawUrl, labelHint) => {
+        const clean = String(rawUrl || '').replace(/\\\//g, '/').trim();
+        if (!clean.startsWith('http') || seenUrls.has(clean)) return;
+        seenUrls.add(clean);
+        const q = /2160|4k/i.test(clean)
+          ? '4K'
+          : /1080/i.test(clean)
+            ? '1080p'
+            : /720/i.test(clean)
+              ? '720p'
+              : /480/i.test(clean)
+                ? '480p'
+                : labelHint || 'HD';
+        const isHls = clean.includes('.m3u8');
+        streams.push({
+          label: `Direct ${isHls ? 'HLS' : 'MP4'} ${q}`,
+          url: clean,
+          quality: q,
+        });
+      };
+
+      const m3u8Matches = html.match(/https?:\\?\/\\?\/[^"'\s]+\.m3u8[^"'\s]*/gi) || [];
+      for (const u of m3u8Matches) pushStream(u, '1080p');
+
+      const mp4Matches = html.match(/https?:\\?\/\\?\/[^"'\s]+\.mp4[^"'\s]*/gi) || [];
+      for (const u of mp4Matches) pushStream(u, '720p');
+
+      return { ok: true, streams, embedUrl };
+    } catch {
+      return { ok: false, streams: [], embedUrl };
+    }
+  }
+
+  const epId = rawId.replace(/^(vip-)?ep-/, '');
+  const embedUrl = `https://www.eporner.com/embed/${encodeURIComponent(epId)}/`;
   try {
     const htmlRes = await fetch(embedUrl, {
       headers: {
@@ -315,11 +467,10 @@ async function extractDirectStreams(videoId) {
       streams.push({ label: `Direct MP4 ${q}`, url: clean, quality: q });
     }
 
-    // Try Eporner JSON config hash if present in embed page
     const vidMatch = html.match(/EP\.video\.player\.hash\s*=\s*['"]([a-f0-9]+)['"]/i);
     if (streams.length === 0 && vidMatch) {
       const cfgRes = await fetch(
-        `https://www.eporner.com/xhr/video/${encodeURIComponent(videoId)}?hash=${vidMatch[1]}&domain=www.eporner.com&fallback=false`,
+        `https://www.eporner.com/xhr/video/${encodeURIComponent(epId)}?hash=${vidMatch[1]}&domain=www.eporner.com&fallback=false`,
         {
           headers: {
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/136.0.0.0 Safari/537.36',
@@ -628,70 +779,74 @@ async function sendWelcomePlans(env, chatId, startParam) {
 
 export default {
   async fetch(request, env) {
-    if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: CORS_HEADERS });
-    }
-
-    const url = new URL(request.url);
-    const path = url.pathname;
-
-    if (path === '/health' || path === '/') {
-      return jsonRes({ ok: true, service: 'CinemaVault Velvet Royale Hub' });
-    }
-
-    if (path === '/api/vip/config' && request.method === 'GET') {
-      const card1 = await getBotConfig(env, 'card_1', '');
-      const card2 = await getBotConfig(env, 'card_2', '');
-      return jsonRes({
-        ok: true,
-        botUsername: env.TELEGRAM_BOT_USERNAME || 'CinemaVaultVipBot',
-        plans: [
-          { id: '2m', months: 2, days: 60, priceUsd: Number(env.PLAN_2M_PRICE_USD || 10) },
-          { id: '1y', months: 12, days: 365, priceUsd: Number(env.PLAN_1Y_PRICE_USD || 50) },
-        ],
-        hasCardsConfigured: Boolean(card1 && card2),
-      });
-    }
-
-    if (path === '/api/vip/activate' && request.method === 'POST') {
-      return handleActivateOrVerify(request, env, true);
-    }
-
-    if (path === '/api/vip/verify' && request.method === 'POST') {
-      return handleActivateOrVerify(request, env, false);
-    }
-
-    if (path === '/api/vip/catalog' && request.method === 'GET') {
-      const genre = url.searchParams.get('genre') || 'all';
-      const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10));
-      const order = url.searchParams.get('order') || 'popularity';
-      const items = await fetchEpornerFullMovies({ genre, page, order });
-      return jsonRes({ ok: true, items, page, genre });
-    }
-
-    if (path === '/api/vip/search' && request.method === 'GET') {
-      const q = url.searchParams.get('q') || '';
-      const genre = url.searchParams.get('genre') || 'all';
-      const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10));
-      const items = await fetchEpornerFullMovies({ query: q, genre, page, order: 'popularity' });
-      return jsonRes({ ok: true, items, query: q });
-    }
-
-    if (path === '/api/vip/stream' && request.method === 'GET') {
-      const id = url.searchParams.get('id') || '';
-      if (!id) return jsonRes({ ok: false, error: 'Missing id' }, 400);
-      const data = await extractDirectStreams(id);
-      return jsonRes(data);
-    }
-
-    if (path === '/telegram/webhook' && request.method === 'POST') {
-      const update = await request.json().catch(() => null);
-      if (update) {
-        await handleTelegramUpdate(update, env);
+    try {
+      if (request.method === 'OPTIONS') {
+        return new Response(null, { status: 204, headers: CORS_HEADERS });
       }
-      return jsonRes({ ok: true });
-    }
 
-    return jsonRes({ ok: false, error: 'Not found' }, 404);
+      const url = new URL(request.url);
+      const path = url.pathname;
+
+      if (path === '/health' || path === '/') {
+        return jsonRes({ ok: true, service: 'CinemaVault Velvet Royale Hub' });
+      }
+
+      if (path === '/api/vip/config' && request.method === 'GET') {
+        const card1 = await getBotConfig(env, 'card_1', '');
+        const card2 = await getBotConfig(env, 'card_2', '');
+        return jsonRes({
+          ok: true,
+          botUsername: env.TELEGRAM_BOT_USERNAME || 'vinegret_content_assistant_bot',
+          plans: [
+            { id: '2m', months: 2, days: 60, priceUsd: Number(env.PLAN_2M_PRICE_USD || 10) },
+            { id: '1y', months: 12, days: 365, priceUsd: Number(env.PLAN_1Y_PRICE_USD || 50) },
+          ],
+          hasCardsConfigured: Boolean(card1 && card2),
+        });
+      }
+
+      if (path === '/api/vip/activate' && request.method === 'POST') {
+        return handleActivateOrVerify(request, env, true);
+      }
+
+      if (path === '/api/vip/verify' && request.method === 'POST') {
+        return handleActivateOrVerify(request, env, false);
+      }
+
+      if (path === '/api/vip/catalog' && request.method === 'GET') {
+        const genre = url.searchParams.get('genre') || 'all';
+        const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10));
+        const order = url.searchParams.get('order') || 'popularity';
+        const items = await fetchCombinedVipCatalog({ genre, page, order });
+        return jsonRes({ ok: true, items, page, genre });
+      }
+
+      if (path === '/api/vip/search' && request.method === 'GET') {
+        const q = url.searchParams.get('q') || '';
+        const genre = url.searchParams.get('genre') || 'all';
+        const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10));
+        const items = await fetchCombinedVipCatalog({ query: q, genre, page, order: 'popularity' });
+        return jsonRes({ ok: true, items, query: q });
+      }
+
+      if (path === '/api/vip/stream' && request.method === 'GET') {
+        const id = url.searchParams.get('id') || '';
+        if (!id) return jsonRes({ ok: false, error: 'Missing id' }, 400);
+        const data = await extractDirectStreams(id);
+        return jsonRes(data);
+      }
+
+      if (path === '/telegram/webhook' && request.method === 'POST') {
+        const update = await request.json().catch(() => null);
+        if (update) {
+          await handleTelegramUpdate(update, env);
+        }
+        return jsonRes({ ok: true });
+      }
+
+      return jsonRes({ ok: false, error: 'Not found' }, 404);
+    } catch (err) {
+      return jsonRes({ ok: false, error: String(err?.message || err) }, 500);
+    }
   },
 };

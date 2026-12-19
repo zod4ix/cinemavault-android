@@ -9,8 +9,8 @@ const VIP_WORKER_URL_KEY = 'cv_velvet_worker_url_v1';
 const VIP_DEVICE_ID_KEY = 'cv_velvet_device_id_v1';
 
 // Default Worker URL (can be updated after `wrangler deploy` or overridden in settings)
-export const DEFAULT_VELVET_WORKER_URL = 'https://cinemavault-velvet-hub.vinegret.workers.dev';
-export const DEFAULT_TELEGRAM_BOT_USERNAME = 'CinemaVaultVipBot';
+export const DEFAULT_VELVET_WORKER_URL = 'https://cinemavault-velvet-hub.zod4ix.workers.dev';
+export const DEFAULT_TELEGRAM_BOT_USERNAME = 'vinegret_content_assistant_bot';
 
 export interface VelvetVipSession {
   key: string;
@@ -376,28 +376,13 @@ export async function fetchVelvetCatalog(options: {
   }
 
   const isAnim = genre === 'hentai' || genre === 'animation3d';
-  const minLengthSec = isAnim ? 1100 : 2400; // Full-length ONLY (>=40 min feature films, >=18 min adult animation)
+  const minLengthSec = isAnim ? 600 : 2400; // Full-length ONLY (>=40 min feature films, >=10 min adult animation/hentai)
 
-  // 1. Try Cloudflare Worker Edge Catalog first
-  try {
-    const workerEndpoint = query
-      ? `${getVelvetWorkerUrl()}/api/vip/search?q=${encodeURIComponent(query)}&genre=${genre}&page=${page}`
-      : `${getVelvetWorkerUrl()}/api/vip/catalog?genre=${genre}&page=${page}&order=${sortBy}`;
-    const workerData = await httpGetJson(workerEndpoint, 4200);
-    if (workerData?.ok && Array.isArray(workerData.items) && workerData.items.length > 0) {
-      const mapped = workerData.items.map((it: any) => ({
-        ...it,
-        externalUrl: it.embedUrl || it.externalUrl,
-        isVelvetVip: true,
-      }));
-      velvetCache.set(cacheKey, { at: Date.now(), items: mapped });
-      return mapped;
-    }
-  } catch {
-    // Fallback to direct HTTPS API below
-  }
+  // Fetch Cloudflare Worker Edge Catalog AND direct client Eporner v2 API in parallel for maximum stability & speed
+  const workerEndpoint = query
+    ? `${getVelvetWorkerUrl()}/api/vip/search?q=${encodeURIComponent(query)}&genre=${genre}&page=${page}`
+    : `${getVelvetWorkerUrl()}/api/vip/catalog?genre=${genre}&page=${page}&order=${sortBy}`;
 
-  // 2. Direct stable Eporner v2 API fallback (fast, keyless, CORS-open / native HTTP)
   const effectiveQuery = query
     ? isAnim
       ? `${query} hentai`
@@ -411,45 +396,74 @@ export async function fetchVelvetCatalog(options: {
         ? 'top-rated'
         : 'most-popular';
 
-  try {
-    const url = `https://www.eporner.com/api/v2/video/search/?query=${encodeURIComponent(
-      effectiveQuery
-    )}&per_page=40&page=${page}&thumbsize=big&order=${apiOrder}&gay=0&lq=0&format=json`;
-    const data = await httpGetJson(url, 6500);
-    const rawList: any[] = Array.isArray(data?.videos) ? data.videos : [];
-    const filtered = rawList
-      .filter((v) => Number(v.length_sec || 0) >= minLengthSec)
-      .map((v) => mapEpornerEntry(v, isAnim));
+  const epornerUrl = `https://www.eporner.com/api/v2/video/search/?query=${encodeURIComponent(
+    effectiveQuery
+  )}&per_page=40&page=${page}&thumbsize=big&order=${apiOrder}&gay=0&lq=0&format=json`;
 
-    // If strict >=40 min search by user's rare title returned <3 items, allow >=20 min movies (still excluding short clips!)
-    const finalItems =
-      filtered.length >= 3 || !query
-        ? filtered
-        : rawList
-            .filter((v) => Number(v.length_sec || 0) >= 1200)
-            .map((v) => mapEpornerEntry(v, isAnim));
+  const [workerItems, epornerItems] = await Promise.all([
+    httpGetJson(workerEndpoint, 4800)
+      .then((workerData) =>
+        workerData?.ok && Array.isArray(workerData.items)
+          ? workerData.items.map((it: any) => ({
+              ...it,
+              externalUrl: it.embedUrl || it.externalUrl,
+              isVelvetVip: true,
+            }))
+          : []
+      )
+      .catch(() => [] as MediaItem[]),
+    httpGetJson(epornerUrl, 6000)
+      .then((data) => {
+        const rawList: any[] = Array.isArray(data?.videos) ? data.videos : [];
+        const filtered = rawList
+          .filter((v) => Number(v.length_sec || 0) >= minLengthSec)
+          .map((v) => mapEpornerEntry(v, isAnim));
+        return filtered.length >= 3 || !query
+          ? filtered
+          : rawList
+              .filter((v) => Number(v.length_sec || 0) >= 900)
+              .map((v) => mapEpornerEntry(v, isAnim));
+      })
+      .catch(() => [] as MediaItem[]),
+  ]);
 
-    if (finalItems.length > 0) {
-      velvetCache.set(cacheKey, { at: Date.now(), items: finalItems });
-    }
-    return finalItems;
-  } catch {
-    return [];
+  const seen = new Set<string>();
+  const merged: MediaItem[] = [];
+  for (const item of [...epornerItems, ...workerItems]) {
+    const key = String(item.title || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '')
+      .slice(0, 32);
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    merged.push(item);
   }
+
+  if (merged.length > 0) {
+    velvetCache.set(cacheKey, { at: Date.now(), items: merged });
+  }
+  return merged;
 }
 
 /**
  * Resolves direct fast MP4/HLS streams + clean embed for any Velvet Royale movie.
  */
 export async function resolveVelvetSources(item: MediaItem): Promise<MediaSource[]> {
-  const epId = String(item.id).replace(/^vip-ep-/, '');
-  const embedUrl = item.externalUrl || `https://www.eporner.com/embed/${epId}/`;
+  const rawId = String(item.id);
+  const isRedTube = rawId.startsWith('vip-rt-');
+  const cleanId = rawId.replace(/^vip-(ep|rt)-/, '');
+  const workerStreamId = isRedTube ? `rt-${cleanId}` : cleanId;
+  const embedUrl =
+    item.externalUrl ||
+    (isRedTube
+      ? `https://embed.redtube.com/?id=${cleanId}`
+      : `https://www.eporner.com/embed/${cleanId}/`);
   const directQualities: MediaSource['qualities'] = [];
 
   // 1. Try Cloudflare Worker direct MP4/HLS stream extractor
   try {
     const res = await httpGetJson(
-      `${getVelvetWorkerUrl()}/api/vip/stream?id=${encodeURIComponent(epId)}`,
+      `${getVelvetWorkerUrl()}/api/vip/stream?id=${encodeURIComponent(workerStreamId)}`,
       4500
     );
     if (res?.ok && Array.isArray(res.streams) && res.streams.length > 0) {
@@ -499,7 +513,7 @@ export async function resolveVelvetSources(item: MediaItem): Promise<MediaSource
 
   if (directQualities.length > 0) {
     sources.push({
-      id: `velvet-direct-${epId}`,
+      id: `velvet-direct-${cleanId}`,
       provider: 'Velvet Direct CDN',
       title: '👑 Velvet Direct HD/4K (Прямий потік)',
       type: 'online',
@@ -508,7 +522,7 @@ export async function resolveVelvetSources(item: MediaItem): Promise<MediaSource
       status: 'working',
       servers: [
         {
-          id: `velvet-direct-${epId}`,
+          id: `velvet-direct-${cleanId}`,
           name: '👑 Velvet Direct CDN (Прямий потік)',
           badge: 'Direct 1080p/4K',
           url: directQualities[0].url,
@@ -516,7 +530,7 @@ export async function resolveVelvetSources(item: MediaItem): Promise<MediaSource
           langs: ['EN'],
         },
         {
-          id: `velvet-embed-${epId}`,
+          id: `velvet-embed-${cleanId}`,
           name: '⚡ Velvet Fast Mirror (Embed)',
           badge: 'CDN Mirror',
           url: embedUrl,
@@ -528,7 +542,7 @@ export async function resolveVelvetSources(item: MediaItem): Promise<MediaSource
   }
 
   sources.push({
-    id: `velvet-embed-${epId}`,
+    id: `velvet-embed-${cleanId}`,
     provider: 'Velvet CDN Mirror',
     title: '⚡ Velvet CDN Player (Стабільне дзеркало)',
     type: 'embed',
@@ -538,7 +552,7 @@ export async function resolveVelvetSources(item: MediaItem): Promise<MediaSource
     status: 'working',
     servers: [
       {
-        id: `velvet-embed-${epId}`,
+        id: `velvet-embed-${cleanId}`,
         name: '⚡ Velvet CDN Player (Стабільне дзеркало)',
         badge: 'HD/4K',
         url: embedUrl,
