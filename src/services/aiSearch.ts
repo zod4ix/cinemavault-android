@@ -19,10 +19,16 @@ export interface AiMovieSuggestion {
   filmingFacts?: string;
 }
 
+export interface AiFilmingHighlight {
+  title: string;
+  detail: string;
+}
+
 export interface AiPlotSearchResult {
   queryIntent?: string;
   suggestions: AiMovieSuggestion[];
   summary: string;
+  filmingHighlights?: AiFilmingHighlight[];
   filmingDeepDive?: string;
   featuredActors?: string[];
   followUpQueries?: string[];
@@ -230,7 +236,7 @@ async function callOpenAiCompatibleChat(params: {
       model,
       messages: [{ role: 'user', content: params.prompt }],
       max_tokens: params.maxTokens || 2200,
-      temperature: 0.35,
+      temperature: 0.2,
     };
     if (/qwen\/qwen3/i.test(model)) {
       // Prevent Qwen3 reasoning models from burning output tokens on <think> blocks during JSON tasks
@@ -463,25 +469,29 @@ export async function resolveMoviesByDescription(
   const uiLangName =
     appLanguage === 'en' ? 'English' : appLanguage === 'ru' ? 'Russian' : 'Ukrainian';
 
-  const prompt = `You are CinemaVault PRO's expert film historian, casting encyclopedia, and smart recommendation engine.
-User request (spoken or typed in Ukrainian, English, or Russian):
+  const prompt = `You are CinemaVault PRO's luxury concierge film historian and casting encyclopedia.
+User request (Ukrainian, English, or Russian):
 "${description.trim()}"
 
-Think carefully about what the user actually wants:
-- If they ask for movies with an actor/director (e.g. "фільми з Бредом Піттом"), return 6 to 8 of their best, iconic, real movies spanning genres, plus key co-stars and fun filming facts.
-- If they ask about a topic or famous film (e.g. "фільм про Титанік"), return the exact iconic film(s) FIRST (e.g. "Titanic" 1997, "A Night to Remember" 1958, "Ghosts of the Abyss" 2003, etc.) plus deeply engaging trivia on how it was filmed, real sets/tanks, practical effects, actors, and awards.
-- If they describe a vague plot, mood, or scene, deduce the exact real films/series/cartoons/anime.
-- NEVER invent fake movie titles or fake years. All "englishTitle" values MUST be the exact official IMDb/TMDB English titles so our catalog finds them 100% of the time!
+Strict rules for 100% factual accuracy & luxury editorial style:
+1. Identify 6 to 8 real, verified films/series/cartoons/anime matching the user's request. Every "englishTitle" MUST be the exact official IMDb/TMDB English title so catalog matching works 100%.
+2. NEVER hallucinate or mix up actors/directors between films (e.g. Kevin Spacey is in Se7en, NOT Benjamin Button; Tarantino's Inglourious Basterds in Ukrainian is "Безславні виродки", NOT "Бессмертні"). Double-check every title, year, cast member, and director.
+3. Write "queryIntent", "summary", "filmingHighlights", "localTitle", "reason", "castHighlight", "filmingFacts", and "followUpQueries" in fluent, natural ${uiLangName}.
+4. Keep "summary" crisp and executive (1 to 2 sentences, max 220 characters — NO long paragraph!).
+5. Break behind-the-scenes knowledge into 4 to 5 concise, high-impact "filmingHighlights" cards (each with a short bold "title" + 1-2 crisp factual sentences about how scenes were filmed, real sets/stunts, casting, or awards — NO wall of text!).
+6. For "featuredActors", provide 3-6 real actor or director names in English (e.g. "Brad Pitt", "Leonardo DiCaprio", "David Fincher").
 
-Write all text fields ("queryIntent", "summary", "filmingDeepDive", "localTitle", "reason", "castHighlight", "filmingFacts", "followUpQueries") in ${uiLangName}.
-For "featuredActors", provide 3-6 real actor or director names in English (e.g. "Brad Pitt", "Leonardo DiCaprio", "James Cameron") so we can link their filmographies.
-
-Return ONLY valid raw JSON (no markdown fences, no commentary outside JSON):
+Return ONLY valid raw JSON (no markdown fences, no commentary):
 {
-  "queryIntent": "Short 3-6 word headline of what was found",
-  "summary": "Engaging 2-3 sentence answer directly addressing the request",
-  "filmingDeepDive": "Rich 4-6 sentence story with fascinating behind-the-scenes details: how key scenes were shot, real vs CGI effects, casting stories, director facts, records or awards",
-  "featuredActors": ["Actor One", "Actor Two", "Director Name"],
+  "queryIntent": "Short 3-6 word headline",
+  "summary": "Crisp 1-2 sentence executive overview",
+  "filmingHighlights": [
+    {
+      "title": "Short movie/topic label (e.g. Бійцівський клуб (1999) • Локації)",
+      "detail": "1-2 crisp factual behind-the-scenes sentences."
+    }
+  ],
+  "featuredActors": ["Actor One", "Actor Two"],
   "followUpQueries": ["Short related query 1", "Short related query 2", "Short related query 3"],
   "suggestions": [
     {
@@ -489,13 +499,13 @@ Return ONLY valid raw JSON (no markdown fences, no commentary outside JSON):
       "localTitle": "Official title in ${uiLangName}",
       "year": 1999,
       "mediaType": "movie",
-      "reason": "1 concise sentence explaining why this title matches the user's request",
-      "castHighlight": "Key actors & characters (e.g. Brad Pitt, Edward Norton)",
-      "filmingFacts": "1 fascinating behind-the-scenes filming fact about this movie"
+      "reason": "1 concise sentence why this matches",
+      "castHighlight": "2-3 key stars in this film",
+      "filmingFacts": "1 crisp behind-the-scenes fact about THIS exact movie"
     }
   ]
 }
-Where mediaType is strictly one of: "movie", "tv", "cartoon", "anime". Return 6 to 8 high-confidence suggestions.`;
+Where mediaType is strictly one of: "movie", "tv", "cartoon", "anime".`;
 
   let rawText = '';
 
@@ -614,10 +624,22 @@ Where mediaType is strictly one of: "movie", "tv", "cartoon", "anime". Return 6 
         }))
     : [];
 
+  const filmingHighlights: AiFilmingHighlight[] = Array.isArray(parsed?.filmingHighlights)
+    ? parsed.filmingHighlights
+        .filter((h: any) => h && (h.title || h.detail))
+        .slice(0, 6)
+        .map((h: any) => ({
+          title: String(h.title || 'Цікавий факт').trim(),
+          detail: String(h.detail || '').trim(),
+        }))
+        .filter((h: AiFilmingHighlight) => h.detail.length > 0)
+    : [];
+
   return {
     queryIntent: String(parsed?.queryIntent || '').trim() || undefined,
     suggestions,
     summary: String(parsed?.summary || '').trim(),
+    filmingHighlights: filmingHighlights.length > 0 ? filmingHighlights : undefined,
     filmingDeepDive: String(parsed?.filmingDeepDive || '').trim() || undefined,
     featuredActors: Array.isArray(parsed?.featuredActors)
       ? parsed.featuredActors.map((a: any) => String(a || '').trim()).filter(Boolean).slice(0, 8)
