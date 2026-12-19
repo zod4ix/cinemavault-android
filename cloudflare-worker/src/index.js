@@ -415,6 +415,47 @@ async function handleCreateCardCheckout(request, env, originUrl) {
   const link1y = `${originUrl}/admin/action?req=${encodeURIComponent(reqId)}&op=approve_1y&sig=${sig1y}`;
   const linkRej = `${originUrl}/admin/action?req=${encodeURIComponent(reqId)}&op=reject&sig=${sigRej}`;
 
+  // 0. Monobank Acquiring 100% Automatic Card / Apple Pay / Google Pay Invoice
+  const monoToken = (await getBotConfig(env, 'mono_token', '')) || env.MONOBANK_TOKEN || '';
+  if (monoToken) {
+    const uah2m = Math.max(10, Number((await getBotConfig(env, 'mono_uah_2m', '420')) || 420));
+    const uah1y = Math.max(50, Number((await getBotConfig(env, 'mono_uah_1y', '2050')) || 2050));
+    const amountUah = planId === '1y' ? uah1y : uah2m;
+    try {
+      const mRes = await fetch('https://api.monobank.ua/api/merchant/invoice/create', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Token': monoToken,
+        },
+        body: JSON.stringify({
+          amount: Math.round(amountUah * 100),
+          ccy: 980,
+          merchantPaymInfo: {
+            reference: reqId,
+            destination: `VIP Кінозал 18+ (${planId === '1y' ? '1 рік' : '2 місяці'}, до 2 пристроїв) — ${reqId}`,
+          },
+          webHookUrl: `${originUrl}/api/vip/mono-webhook`,
+          validity: 3600,
+        }),
+      });
+      const mJson = await mRes.json().catch(() => null);
+      if (mRes.ok && mJson?.pageUrl && mJson?.invoiceId) {
+        if (env.DB) {
+          await env.DB.prepare('UPDATE payment_requests SET card_variant = ? WHERE id = ?')
+            .bind(`mono:${mJson.invoiceId}`, reqId)
+            .run();
+        }
+        return jsonRes({
+          ok: true,
+          mode: 'payment_link',
+          checkoutUrl: mJson.pageUrl,
+          requestId: reqId,
+        });
+      }
+    } catch {}
+  }
+
   // 1. Real Telegram Bot Payments API (Visa / Mastercard / GPay / Apple Pay via BotFather provider_token)
   const payBotToken = (await getBotConfig(env, 'vip_pay_bot_token', '')) || env.VIP_PAYMENT_BOT_TOKEN || '';
   const providerToken = (await getBotConfig(env, 'tg_provider_token', '')) || env.TELEGRAM_PROVIDER_TOKEN || '';
@@ -514,6 +555,56 @@ async function handleCreateCardCheckout(request, env, originUrl) {
   });
 }
 
+async function approveAndReportAutoDeal(env, reqId, planId, sourceLabel, paidLabel) {
+  if (!env.DB) return null;
+  const existing = await env.DB.prepare('SELECT * FROM payment_requests WHERE id = ?').bind(reqId).first();
+  if (existing?.status === 'approved' && existing?.issued_key) {
+    return existing.issued_key;
+  }
+  const { keyCode, durationDays } = await issueAccessKey(env, planId, sourceLabel, reqId);
+  await env.DB.prepare(
+    'UPDATE payment_requests SET status = ?, issued_key = ?, updated_at = ? WHERE id = ?'
+  )
+    .bind('approved', keyCode, Date.now(), reqId)
+    .run();
+
+  const adminId = String(env.ADMIN_CHAT_ID || '420594878');
+  await tgCall(env, 'sendMessage', {
+    chat_id: adminId,
+    parse_mode: 'HTML',
+    text: [
+      `💰 <b>УСПІШНА АВТО-УГОДА (${escapeHtml(sourceLabel)})</b>`,
+      `🆔 Замовлення: <code>${escapeHtml(reqId)}</code>`,
+      `📦 Тариф: <b>${planId === '1y' ? '1 рік' : '2 місяці'} (${durationDays} дн., до 2 пристроїв)</b>`,
+      paidLabel ? `💵 Оплата: <b>${escapeHtml(paidLabel)}</b>` : '',
+      existing?.tg_username ? `👤 Клієнт: <code>${escapeHtml(existing.tg_username)}</code>` : '',
+      `🔑 Ключ видано автоматично: <code>${escapeHtml(keyCode)}</code>`,
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  });
+  return keyCode;
+}
+
+async function handleMonobankWebhook(request, env) {
+  let payload = {};
+  try {
+    payload = await request.json();
+  } catch {
+    return jsonRes({ ok: true });
+  }
+  if (payload?.status === 'success' && payload?.reference) {
+    const reqId = String(payload.reference);
+    const existing = env.DB
+      ? await env.DB.prepare('SELECT plan_id FROM payment_requests WHERE id = ?').bind(reqId).first()
+      : null;
+    const planId = existing?.plan_id === '1y' ? '1y' : '2m';
+    const uah = payload.amount ? `${(Number(payload.amount) / 100).toFixed(2)} UAH` : '';
+    await approveAndReportAutoDeal(env, reqId, planId, 'Monobank Pay', uah);
+  }
+  return jsonRes({ ok: true });
+}
+
 async function handleTelegramPaymentWebhook(request, env) {
   let update = {};
   try {
@@ -578,6 +669,9 @@ async function handleAdminPanel(request, url, env, originUrl) {
     const form = await request.formData();
     const act = String(form.get('act') || '');
     if (act === 'save_cards') {
+      await setBotConfig(env, 'mono_token', String(form.get('mono_token') || '').trim());
+      await setBotConfig(env, 'mono_uah_2m', String(form.get('mono_uah_2m') || '420').trim());
+      await setBotConfig(env, 'mono_uah_1y', String(form.get('mono_uah_1y') || '2050').trim());
       await setBotConfig(env, 'card_1', String(form.get('card_1') || '').trim());
       await setBotConfig(env, 'card_2', String(form.get('card_2') || '').trim());
       await setBotConfig(env, 'support_tg', String(form.get('support_tg') || '').trim());
@@ -586,7 +680,7 @@ async function handleAdminPanel(request, url, env, originUrl) {
       await setBotConfig(env, 'vip_pay_bot_token', String(form.get('vip_pay_bot_token') || '').trim());
       await setBotConfig(env, 'tg_provider_token', String(form.get('tg_provider_token') || '').trim());
       await setBotConfig(env, 'pay_currency', String(form.get('pay_currency') || 'USD').trim().toUpperCase());
-      notice = '✅ Налаштування оплати, карток і Telegram Pay збережено!';
+      notice = '✅ Налаштування авто-оплати (Monobank / Telegram Pay / Картки) збережено!';
     } else if (act === 'set_webhook') {
       const payToken = (await getBotConfig(env, 'vip_pay_bot_token', '')) || '';
       if (!payToken) {
@@ -614,6 +708,9 @@ async function handleAdminPanel(request, url, env, originUrl) {
   const c1 = cleanPublicConfigValue(await getBotConfig(env, 'card_1', ''));
   const c2 = cleanPublicConfigValue(await getBotConfig(env, 'card_2', ''));
   const sup = await getBotConfig(env, 'support_tg', env.PUBLIC_SUPPORT_TG || '');
+  const monoTok = await getBotConfig(env, 'mono_token', '');
+  const mono2m = await getBotConfig(env, 'mono_uah_2m', '420');
+  const mono1y = await getBotConfig(env, 'mono_uah_1y', '2050');
   const pl2m = await getBotConfig(env, 'payment_link_2m', '');
   const pl1y = await getBotConfig(env, 'payment_link_1y', '');
   const payBot = await getBotConfig(env, 'vip_pay_bot_token', '');
@@ -628,7 +725,21 @@ async function handleAdminPanel(request, url, env, originUrl) {
       ${notice ? `<div style="padding:12px 16px;border-radius:12px;background:#064e3b;border:1px solid #10b981;margin-bottom:18px">${notice}</div>` : ''}
       <form method="POST" style="display:flex;flex-direction:column;gap:14px;background:#140918;padding:20px;border-radius:16px;border:1px solid #fbbf2440">
         <input type="hidden" name="act" value="save_cards" />
-        <h3 style="margin:0;color:#38bdf8">1. Автоматична оплата карткою через Telegram (Visa / MC / Apple Pay)</h3>
+        <h3 style="margin:0;color:#34d399">1. Авто-оплата Monobank Acquiring (Visa / Mastercard / Apple & Google Pay)</h3>
+        <p style="margin:0;font-size:12px;color:#cbd5e1">Найпростіший 100% автоматичний прийом: візьміть X-Token у <b>web.monobank.ua</b> → клієнт платить карткою → ключ видається автоматично, а вам приходить звіт у Telegram.</p>
+        <label><b>🏦 Monobank Acquiring X-Token:</b>
+          <input name="mono_token" value="${escapeHtml(monoTok)}" placeholder="u..." style="width:100%;box-sizing:border-box;margin-top:6px;padding:10px;border-radius:10px;border:1px solid #475569;background:#09050e;color:#fff" />
+        </label>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+          <label><b>Ціна 2 міс (UAH):</b>
+            <input name="mono_uah_2m" value="${escapeHtml(mono2m)}" placeholder="420" style="width:100%;box-sizing:border-box;margin-top:6px;padding:10px;border-radius:10px;border:1px solid #475569;background:#09050e;color:#fff" />
+          </label>
+          <label><b>Ціна 1 рік (UAH):</b>
+            <input name="mono_uah_1y" value="${escapeHtml(mono1y)}" placeholder="2050" style="width:100%;box-sizing:border-box;margin-top:6px;padding:10px;border-radius:10px;border:1px solid #475569;background:#09050e;color:#fff" />
+          </label>
+        </div>
+        <hr style="border-color:#ffffff1a;width:100%" />
+        <h3 style="margin:0;color:#38bdf8">2. Авто-оплата карткою через Telegram (Visa / MC / Apple Pay)</h3>
         <p style="margin:0;font-size:12px;color:#cbd5e1">У @BotFather → /mybots → створіть окремого платіжного бота (не чіпаючи особистий бот) → Payments → підключіть LiqPay / Portmone / WayForPay / Stripe (це картки, НЕ зірки).</p>
         <label><b>🤖 Токен окремого VIP-бота для прийому оплат:</b>
           <input name="vip_pay_bot_token" value="${escapeHtml(payBot)}" placeholder="123456789:AAH..." style="width:100%;box-sizing:border-box;margin-top:6px;padding:10px;border-radius:10px;border:1px solid #475569;background:#09050e;color:#fff" />
@@ -738,14 +849,18 @@ function parseDurationMinutes(durStr) {
 }
 
 function buildVipCard({ id, title, poster, min, embedUrl, watchUrl, isAnim, quality }) {
+  const cleanPoster = String(poster || '')
+    .replace(/&amp;/g, '&')
+    .replace(/THUMBNUM/g, '15')
+    .trim();
   return {
     id,
     externalId: id,
     title,
     originalTitle: title,
     overview: `Повнометражна картина для дорослих (${min} хв) • Стабільний потік високої якості без обмежень.`,
-    posterPath: poster,
-    backdropPath: poster,
+    posterPath: cleanPoster,
+    backdropPath: cleanPoster,
     releaseDate: '2026-01-01',
     year: 2026,
     rating: 8.6,
@@ -887,7 +1002,8 @@ async function fetchXVideosDomain(domain, idPrefix, { query = '', genre = 'all',
   const out = [];
   for (const b of blocks) {
     const id = b.match(/^([a-z0-9]+)"/i)?.[1];
-    const poster = b.match(/data-src="(https?:\/\/[^"]+\.(?:jpg|jpeg|webp)[^"]*)"/i)?.[1] || '';
+    let poster = b.match(/data-src="(https?:\/\/[^"]+\.(?:jpg|jpeg|webp)[^"]*)"/i)?.[1] || '';
+    poster = poster.replace(/THUMBNUM/g, '15');
     const titleRaw = b.match(/title="([^"]+)"/i)?.[1] || '';
     const durRaw = b.match(/<span class="duration">([^<]+)<\/span>/i)?.[1] || '';
     const title = decodeHtmlEntities(titleRaw);
@@ -1242,10 +1358,18 @@ function interleaveRoundRobin(lists) {
   const seen = new Set();
   const out = [];
   const maxLen = Math.max(0, ...lists.map((l) => l.length));
+  const hasGoodPoster = (p) => {
+    const s = String(p || '').trim();
+    return /^https?:\/\//i.test(s) && !/\.svg(\?|$)|lightbox-blank|data:image/i.test(s);
+  };
   for (let idx = 0; idx < maxLen; idx++) {
     for (const list of lists) {
       const item = list[idx];
-      if (!item) continue;
+      if (!item || !hasGoodPoster(item.posterPath)) continue;
+      if (typeof item.posterPath === 'string' && item.posterPath.includes('THUMBNUM')) {
+        item.posterPath = item.posterPath.replace(/THUMBNUM/g, '15');
+        item.backdropPath = item.posterPath;
+      }
       const key = String(item.title || '').toLowerCase().replace(/[^a-zа-я0-9]/gi, '').slice(0, 32);
       if (key && seen.has(key)) continue;
       if (key) seen.add(key);
@@ -1367,12 +1491,14 @@ export default {
         const payBotToken = (await getBotConfig(env, 'vip_pay_bot_token', '')) || env.VIP_PAYMENT_BOT_TOKEN || '';
         const providerToken = (await getBotConfig(env, 'tg_provider_token', '')) || env.TELEGRAM_PROVIDER_TOKEN || '';
         const currency = ((await getBotConfig(env, 'pay_currency', 'USD')) || 'USD').toUpperCase();
+        const monoToken = (await getBotConfig(env, 'mono_token', '')) || env.MONOBANK_TOKEN || '';
         return jsonRes({
           ok: true,
           card1,
           card2,
           supportTelegramUrl,
-          hasTelegramCardPay: Boolean(payBotToken && providerToken),
+          hasTelegramCardPay: Boolean(monoToken || (payBotToken && providerToken)),
+          hasAutoPayment: Boolean(monoToken || (payBotToken && providerToken)),
           paymentLink2m,
           paymentLink1y,
           currency,
@@ -1380,12 +1506,16 @@ export default {
             { id: '2m', months: 2, days: 60, priceUsd: Number(env.PLAN_2M_PRICE_USD || 10) },
             { id: '1y', months: 12, days: 365, priceUsd: Number(env.PLAN_1Y_PRICE_USD || 50) },
           ],
-          hasCardsConfigured: Boolean(card1 || card2 || (payBotToken && providerToken) || paymentLink2m || paymentLink1y),
+          hasCardsConfigured: Boolean(card1 || card2 || monoToken || (payBotToken && providerToken) || paymentLink2m || paymentLink1y),
         });
       }
 
       if (path === '/api/vip/create-card-checkout' && request.method === 'POST') {
         return handleCreateCardCheckout(request, env, originUrl);
+      }
+
+      if (path === '/api/vip/mono-webhook' && request.method === 'POST') {
+        return handleMonobankWebhook(request, env);
       }
 
       if (path === '/api/vip/tg-payment-webhook' && request.method === 'POST') {
@@ -1399,16 +1529,70 @@ export default {
       if (path === '/api/vip/request-status' && request.method === 'GET') {
         const id = url.searchParams.get('id') || '';
         if (!id || !env.DB) return jsonRes({ ok: false, status: 'not_found' }, 404);
-        const row = await env.DB.prepare('SELECT status, issued_key, plan_id FROM payment_requests WHERE id = ?')
+        let row = await env.DB.prepare('SELECT status, issued_key, plan_id, card_variant FROM payment_requests WHERE id = ?')
           .bind(id)
           .first();
         if (!row) return jsonRes({ ok: false, status: 'not_found' }, 404);
+        // Active poll backup for Monobank Acquiring in case webhook hasn't arrived yet
+        if (row.status === 'pending' && String(row.card_variant || '').startsWith('mono:')) {
+          const monoInvId = String(row.card_variant).slice(5);
+          const monoTok = (await getBotConfig(env, 'mono_token', '')) || env.MONOBANK_TOKEN || '';
+          if (monoTok && monoInvId) {
+            try {
+              const stRes = await fetch(
+                `https://api.monobank.ua/api/merchant/invoice/status?invoiceId=${encodeURIComponent(monoInvId)}`,
+                { headers: { 'X-Token': monoTok } }
+              );
+              const stJson = await stRes.json().catch(() => null);
+              if (stJson?.status === 'success') {
+                const uah = stJson.amount ? `${(Number(stJson.amount) / 100).toFixed(2)} UAH` : '';
+                const issuedKey = await approveAndReportAutoDeal(
+                  env,
+                  id,
+                  row.plan_id === '1y' ? '1y' : '2m',
+                  'Monobank Pay',
+                  uah
+                );
+                if (issuedKey) {
+                  row = { ...row, status: 'approved', issued_key: issuedKey };
+                }
+              }
+            } catch {}
+          }
+        }
         return jsonRes({
           ok: true,
           status: row.status,
           issuedKey: row.issued_key || null,
           planId: row.plan_id,
         });
+      }
+
+      if (path === '/api/vip/img' && request.method === 'GET') {
+        const target = url.searchParams.get('u') || '';
+        try {
+          const u = new URL(target);
+          if (u.protocol !== 'https:' && u.protocol !== 'http:') {
+            return new Response('Bad url', { status: 400 });
+          }
+          const imgRes = await fetch(u.toString(), {
+            headers: {
+              'User-Agent': EDGE_HEADERS['User-Agent'],
+              Referer: `${u.protocol}//${u.host}/`,
+              Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+            },
+          });
+          if (!imgRes.ok) {
+            return new Response('Image unavailable', { status: 404 });
+          }
+          const hdrs = new Headers();
+          hdrs.set('Content-Type', imgRes.headers.get('content-type') || 'image/jpeg');
+          hdrs.set('Cache-Control', 'public, max-age=86400');
+          hdrs.set('Access-Control-Allow-Origin', '*');
+          return new Response(imgRes.body, { status: 200, headers: hdrs });
+        } catch {
+          return new Response('Invalid url', { status: 400 });
+        }
       }
 
       if (path === '/admin/action' && request.method === 'GET') {

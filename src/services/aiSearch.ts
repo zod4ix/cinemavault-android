@@ -1,10 +1,11 @@
 import { SupportedLanguage } from '../i18n/translations';
 
-export type AiProvider = 'gemini' | 'groq';
+export type AiProvider = 'gemini' | 'groq' | 'openrouter' | 'openai';
 
 export interface AiSearchConfig {
   provider: AiProvider;
   apiKey: string;
+  model: string;
   voiceLang: 'uk-UA' | 'en-US' | 'ru-RU';
 }
 
@@ -22,14 +23,62 @@ export interface AiPlotSearchResult {
 
 const AI_CONFIG_KEY = 'cv_ai_search_config_v1';
 
+const GROQ_PREFERRED_MODELS = [
+  'qwen/qwen3-32b',
+  'qwen/qwen3.8-27b',
+  'qwen-qwq-32b',
+  'llama-3.3-70b-versatile',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'meta-llama/llama-4-maverick-17b-128e-instruct',
+  'llama-3.1-8b-instant',
+  'openai/gpt-oss-120b',
+  'openai/gpt-oss-20b',
+  'gemma2-9b-it',
+];
+
+const GEMINI_PREFERRED_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+  'gemini-2.0-flash-lite',
+  'gemini-1.5-flash',
+];
+
+const OPENROUTER_PREFERRED_MODELS = [
+  'google/gemini-2.0-flash-exp:free',
+  'meta-llama/llama-3.3-70b-instruct:free',
+  'qwen/qwen-2.5-72b-instruct:free',
+  'mistralai/mistral-small-3.1-24b-instruct:free',
+  'openai/gpt-4o-mini',
+];
+
+const OPENAI_PREFERRED_MODELS = ['gpt-4o-mini', 'gpt-4.1-mini', 'gpt-4o'];
+
+export function detectProviderFromKey(apiKey: string): AiProvider | null {
+  const k = apiKey.trim();
+  if (!k) return null;
+  if (k.startsWith('AIza')) return 'gemini';
+  if (k.startsWith('gsk_')) return 'groq';
+  if (k.startsWith('sk-or-')) return 'openrouter';
+  if (k.startsWith('sk-')) return 'openai';
+  return null;
+}
+
 export function getAiSearchConfig(): AiSearchConfig {
   try {
     const raw = localStorage.getItem(AI_CONFIG_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
+      const validProvider: AiProvider =
+        parsed.provider === 'groq' ||
+        parsed.provider === 'openrouter' ||
+        parsed.provider === 'openai'
+          ? parsed.provider
+          : 'gemini';
       return {
-        provider: parsed.provider === 'groq' ? 'groq' : 'gemini',
+        provider: validProvider,
         apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '',
+        model: typeof parsed.model === 'string' ? parsed.model.trim() : '',
         voiceLang:
           parsed.voiceLang === 'en-US' || parsed.voiceLang === 'ru-RU'
             ? parsed.voiceLang
@@ -39,7 +88,7 @@ export function getAiSearchConfig(): AiSearchConfig {
   } catch {
     // ignore
   }
-  return { provider: 'gemini', apiKey: '', voiceLang: 'uk-UA' };
+  return { provider: 'groq', apiKey: '', model: '', voiceLang: 'uk-UA' };
 }
 
 export function saveAiSearchConfig(partial: Partial<AiSearchConfig>): AiSearchConfig {
@@ -72,64 +121,288 @@ export function looksLikePlotDescription(query: string): boolean {
   );
 }
 
+async function discoverGroqChatModels(key: string): Promise<string[]> {
+  try {
+    const res = await fetch('https://api.groq.com/openai/v1/models', {
+      headers: { Authorization: `Bearer ${key}` },
+    });
+    if (!res.ok) return GROQ_PREFERRED_MODELS;
+    const json = await res.json().catch(() => null);
+    const ids: string[] = Array.isArray(json?.data)
+      ? json.data
+          .map((m: any) => String(m?.id || ''))
+          .filter(
+            (id: string) =>
+              id &&
+              !/whisper|guard|tts|safeguard|orpheus|playai|embedding|moderation/i.test(id)
+          )
+      : [];
+    if (ids.length === 0) return GROQ_PREFERRED_MODELS;
+
+    const prioritized = [
+      ...GROQ_PREFERRED_MODELS.filter((m) => ids.includes(m)),
+      ...ids.filter((m) => !GROQ_PREFERRED_MODELS.includes(m)),
+    ];
+    return prioritized;
+  } catch {
+    return GROQ_PREFERRED_MODELS;
+  }
+}
+
+async function discoverGeminiChatModels(key: string): Promise<string[]> {
+  try {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`
+    );
+    if (!res.ok) return GEMINI_PREFERRED_MODELS;
+    const json = await res.json().catch(() => null);
+    const names: string[] = Array.isArray(json?.models)
+      ? json.models
+          .filter(
+            (m: any) =>
+              Array.isArray(m?.supportedGenerationMethods) &&
+              m.supportedGenerationMethods.includes('generateContent')
+          )
+          .map((m: any) => String(m?.name || '').replace(/^models\//, ''))
+          .filter((id: string) => id.includes('gemini') && !/embedding|aqa|vision-only/i.test(id))
+      : [];
+    if (names.length === 0) return GEMINI_PREFERRED_MODELS;
+
+    return [
+      ...GEMINI_PREFERRED_MODELS.filter((m) => names.includes(m)),
+      ...names.filter((m) => !GEMINI_PREFERRED_MODELS.includes(m)),
+    ];
+  } catch {
+    return GEMINI_PREFERRED_MODELS;
+  }
+}
+
+function formatFriendlyAiError(rawMsg: string, provider: AiProvider, status: number): string {
+  const low = rawMsg.toLowerCase();
+  if (
+    low.includes('prepayment credits are depleted') ||
+    low.includes('billing') ||
+    low.includes('resource_exhausted')
+  ) {
+    return 'На цьому проєкті Google AI Studio вичерпано білінг/ліміт. Створіть ключ у новому безкоштовному проєкті Google AI Studio або використайте Groq / OpenRouter (працюють без картки).';
+  }
+  if (status === 401 || low.includes('invalid api key') || low.includes('api key not valid')) {
+    return 'Невірний API ключ. Перевірте, що скопіювали ключ повністю без зайвих пробілів.';
+  }
+  if (low.includes('does not exist') || low.includes('do not have access')) {
+    return 'У вашому акаунті обмежено доступні моделі. Перевірте ліміти проєкту або спробуйте інший безкоштовний ключ (Groq / OpenRouter).';
+  }
+  return rawMsg || `Помилка ${provider.toUpperCase()} API (HTTP ${status})`;
+}
+
+async function callOpenAiCompatibleChat(params: {
+  endpoint: string;
+  apiKey: string;
+  models: string[];
+  prompt: string;
+  maxTokens?: number;
+  jsonMode?: boolean;
+  extraHeaders?: Record<string, string>;
+}): Promise<{ ok: true; text: string; model: string } | { ok: false; error: string; status: number }> {
+  let lastErr = '';
+  let lastStatus = 0;
+
+  for (const model of params.models.slice(0, 8)) {
+    const body: Record<string, any> = {
+      model,
+      messages: [{ role: 'user', content: params.prompt }],
+      max_tokens: params.maxTokens || 512,
+      temperature: 0.2,
+    };
+    if (params.jsonMode) {
+      body.response_format = { type: 'json_object' };
+    }
+
+    const res = await fetch(params.endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${params.apiKey}`,
+        ...(params.extraHeaders || {}),
+      },
+      body: JSON.stringify(body),
+    });
+
+    if (res.ok) {
+      const json = await res.json().catch(() => null);
+      const text = String(json?.choices?.[0]?.message?.content || '').trim();
+      return { ok: true, text, model };
+    }
+
+    lastStatus = res.status;
+    const errJson = await res.json().catch(() => null);
+    lastErr = String(errJson?.error?.message || `HTTP ${res.status}`);
+
+    // If key itself is invalid (401), stop trying further models
+    if (res.status === 401) break;
+    // If json_mode is unsupported by a specific model, retry same model once without json_mode
+    if (params.jsonMode && res.status === 400 && /response_format|json/i.test(lastErr)) {
+      const retryRes = await fetch(params.endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${params.apiKey}`,
+          ...(params.extraHeaders || {}),
+        },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: params.prompt }],
+          max_tokens: params.maxTokens || 512,
+          temperature: 0.2,
+        }),
+      });
+      if (retryRes.ok) {
+        const json = await retryRes.json().catch(() => null);
+        return {
+          ok: true,
+          text: String(json?.choices?.[0]?.message?.content || '').trim(),
+          model,
+        };
+      }
+    }
+  }
+
+  return { ok: false, error: lastErr, status: lastStatus };
+}
+
 /**
- * Tests whether a Gemini or Groq API key works.
+ * Tests any AI API key (Groq, Gemini, OpenRouter, OpenAI), automatically discovers available working models,
+ * and returns the exact verified model name (like VoxFlow Engine).
  */
 export async function testAiConnection(
-  provider: AiProvider,
+  providerHint: AiProvider,
   apiKey: string
-): Promise<{ ok: boolean; message: string }> {
+): Promise<{ ok: boolean; provider: AiProvider; model?: string; message: string }> {
   const key = apiKey.trim();
+  const provider = detectProviderFromKey(key) || providerHint;
+
   if (!key || key.length < 12) {
-    return { ok: false, message: 'Введіть коректний API ключ.' };
+    return { ok: false, provider, message: 'Введіть коректний API ключ.' };
   }
 
   try {
     if (provider === 'gemini') {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(key)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: 'Reply with OK' }] }],
-            generationConfig: { maxOutputTokens: 10 },
-          }),
-        }
-      );
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        return {
-          ok: false,
-          message: err?.error?.message || `Помилка Gemini API (HTTP ${res.status})`,
-        };
-      }
-      return { ok: true, message: 'Google Gemini підключено успішно!' };
-    }
+      const models = await discoverGeminiChatModels(key);
+      let lastErr = '';
+      let lastStatus = 0;
 
-    // Groq
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${key}`,
-      },
-      body: JSON.stringify({
-        model: 'llama-3.3-70b-versatile',
-        messages: [{ role: 'user', content: 'Reply with OK' }],
-        max_tokens: 10,
-      }),
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
+      for (const m of models.slice(0, 6)) {
+        const res = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+            m
+          )}:generateContent?key=${encodeURIComponent(key)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ parts: [{ text: 'Reply with OK' }] }],
+              generationConfig: { maxOutputTokens: 10 },
+            }),
+          }
+        );
+        if (res.ok) {
+          return {
+            ok: true,
+            provider: 'gemini',
+            model: m,
+            message: `Успішно підключено: Google Gemini (${m})`,
+          };
+        }
+        lastStatus = res.status;
+        const err = await res.json().catch(() => ({}));
+        lastErr = String(err?.error?.message || `HTTP ${res.status}`);
+        if (res.status === 400 && /api key not valid/i.test(lastErr)) break;
+      }
       return {
         ok: false,
-        message: err?.error?.message || `Помилка Groq API (HTTP ${res.status})`,
+        provider: 'gemini',
+        message: formatFriendlyAiError(lastErr, 'gemini', lastStatus),
       };
     }
-    return { ok: true, message: 'Groq AI (Whisper + Llama) підключено успішно!' };
+
+    if (provider === 'groq') {
+      const models = await discoverGroqChatModels(key);
+      const res = await callOpenAiCompatibleChat({
+        endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+        apiKey: key,
+        models,
+        prompt: 'Reply with OK',
+        maxTokens: 16,
+      });
+      if (res.ok) {
+        return {
+          ok: true,
+          provider: 'groq',
+          model: res.model,
+          message: `Успішно підключено: Groq (${res.model} + Whisper)`,
+        };
+      }
+      return {
+        ok: false,
+        provider: 'groq',
+        message: formatFriendlyAiError(res.error, 'groq', res.status),
+      };
+    }
+
+    if (provider === 'openrouter') {
+      const res = await callOpenAiCompatibleChat({
+        endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+        apiKey: key,
+        models: OPENROUTER_PREFERRED_MODELS,
+        prompt: 'Reply with OK',
+        maxTokens: 16,
+        extraHeaders: {
+          'HTTP-Referer': 'https://vinegret.net',
+          'X-Title': 'CinemaVault PRO',
+        },
+      });
+      if (res.ok) {
+        return {
+          ok: true,
+          provider: 'openrouter',
+          model: res.model,
+          message: `Успішно підключено: OpenRouter (${res.model})`,
+        };
+      }
+      return {
+        ok: false,
+        provider: 'openrouter',
+        message: formatFriendlyAiError(res.error, 'openrouter', res.status),
+      };
+    }
+
+    // OpenAI
+    const res = await callOpenAiCompatibleChat({
+      endpoint: 'https://api.openai.com/v1/chat/completions',
+      apiKey: key,
+      models: OPENAI_PREFERRED_MODELS,
+      prompt: 'Reply with OK',
+      maxTokens: 16,
+    });
+    if (res.ok) {
+      return {
+        ok: true,
+        provider: 'openai',
+        model: res.model,
+        message: `Успішно підключено: OpenAI (${res.model} + Whisper)`,
+      };
+    }
+    return {
+      ok: false,
+      provider: 'openai',
+      message: formatFriendlyAiError(res.error, 'openai', res.status),
+    };
   } catch (e: any) {
-    return { ok: false, message: e?.message || 'Помилка мережі при перевірці ключа.' };
+    return {
+      ok: false,
+      provider,
+      message: e?.message || 'Помилка мережі при перевірці ключа.',
+    };
   }
 }
 
@@ -146,7 +419,7 @@ function parseJsonFromAiText(text: string): any {
 }
 
 /**
- * Resolves a plot description or vague spoken query into exact movie/series titles using AI.
+ * Resolves a plot description or vague spoken query into exact movie/series titles using the active AI provider & discovered model.
  */
 export async function resolveMoviesByDescription(
   description: string,
@@ -182,44 +455,81 @@ Where mediaType is one of: "movie", "tv", "cartoon", "anime".`;
   let rawText = '';
 
   if (cfg.provider === 'gemini') {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cfg.apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: {
-            temperature: 0.2,
-            responseMimeType: 'application/json',
-          },
-        }),
+    const models = [
+      ...(cfg.model ? [cfg.model] : []),
+      ...(await discoverGeminiChatModels(cfg.apiKey)),
+    ];
+    let succeeded = false;
+    for (const m of [...new Set(models)].slice(0, 5)) {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+          m
+        )}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: {
+              temperature: 0.2,
+              responseMimeType: 'application/json',
+            },
+          }),
+        }
+      );
+      if (res.ok) {
+        const json = await res.json();
+        rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        if (m !== cfg.model) saveAiSearchConfig({ model: m });
+        succeeded = true;
+        break;
       }
-    );
-    if (!res.ok) {
-      throw new Error(`Gemini API HTTP ${res.status}`);
     }
-    const json = await res.json();
-    rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  } else {
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${cfg.apiKey}`,
-      },
-      body: JSON.stringify({
-        model: 'llama-3.3-70b-versatile',
-        messages: [{ role: 'user', content: prompt }],
-        temperature: 0.2,
-        response_format: { type: 'json_object' },
-      }),
+    if (!succeeded) throw new Error('Gemini API unavailable');
+  } else if (cfg.provider === 'groq') {
+    const discovered = await discoverGroqChatModels(cfg.apiKey);
+    const models = [...new Set([...(cfg.model ? [cfg.model] : []), ...discovered])];
+    const res = await callOpenAiCompatibleChat({
+      endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+      apiKey: cfg.apiKey,
+      models,
+      prompt,
+      maxTokens: 700,
+      jsonMode: true,
     });
-    if (!res.ok) {
-      throw new Error(`Groq API HTTP ${res.status}`);
-    }
-    const json = await res.json();
-    rawText = json?.choices?.[0]?.message?.content || '';
+    if (!res.ok) throw new Error(res.error || 'Groq API error');
+    rawText = res.text;
+    if (res.model !== cfg.model) saveAiSearchConfig({ model: res.model });
+  } else if (cfg.provider === 'openrouter') {
+    const models = [...new Set([...(cfg.model ? [cfg.model] : []), ...OPENROUTER_PREFERRED_MODELS])];
+    const res = await callOpenAiCompatibleChat({
+      endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+      apiKey: cfg.apiKey,
+      models,
+      prompt,
+      maxTokens: 700,
+      jsonMode: true,
+      extraHeaders: {
+        'HTTP-Referer': 'https://vinegret.net',
+        'X-Title': 'CinemaVault PRO',
+      },
+    });
+    if (!res.ok) throw new Error(res.error || 'OpenRouter API error');
+    rawText = res.text;
+    if (res.model !== cfg.model) saveAiSearchConfig({ model: res.model });
+  } else {
+    const models = [...new Set([...(cfg.model ? [cfg.model] : []), ...OPENAI_PREFERRED_MODELS])];
+    const res = await callOpenAiCompatibleChat({
+      endpoint: 'https://api.openai.com/v1/chat/completions',
+      apiKey: cfg.apiKey,
+      models,
+      prompt,
+      maxTokens: 700,
+      jsonMode: true,
+    });
+    if (!res.ok) throw new Error(res.error || 'OpenAI API error');
+    rawText = res.text;
+    if (res.model !== cfg.model) saveAiSearchConfig({ model: res.model });
   }
 
   const parsed = parseJsonFromAiText(rawText);
@@ -236,7 +546,7 @@ Where mediaType is one of: "movie", "tv", "cartoon", "anime".`;
 }
 
 /**
- * Transcribes an audio Blob using Gemini or Groq Whisper (supports UK, EN, RU seamlessly).
+ * Transcribes an audio Blob using Gemini or Groq/OpenAI Whisper (supports UK, EN, RU seamlessly).
  */
 export async function transcribeAudioWithAi(
   audioBlob: Blob,
@@ -246,59 +556,90 @@ export async function transcribeAudioWithAi(
   if (!cfg.apiKey) throw new Error('AI_KEY_MISSING');
 
   if (cfg.provider === 'groq') {
-    const form = new FormData();
     const ext = audioBlob.type.includes('mp4') ? 'm4a' : 'webm';
+    for (const whisperModel of ['whisper-large-v3-turbo', 'whisper-large-v3']) {
+      const form = new FormData();
+      form.append('file', audioBlob, `voice.${ext}`);
+      form.append('model', whisperModel);
+      form.append('language', langHint.slice(0, 2));
+
+      const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${cfg.apiKey}` },
+        body: form,
+      });
+      if (res.ok) {
+        const data = await res.json();
+        return String(data?.text || '').trim();
+      }
+    }
+    throw new Error('Groq Whisper error');
+  }
+
+  if (cfg.provider === 'openai') {
+    const ext = audioBlob.type.includes('mp4') ? 'm4a' : 'webm';
+    const form = new FormData();
     form.append('file', audioBlob, `voice.${ext}`);
-    form.append('model', 'whisper-large-v3-turbo');
+    form.append('model', 'gpt-4o-mini-transcribe');
     form.append('language', langHint.slice(0, 2));
 
-    const res = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+    const res = await fetch('https://api.openai.com/v1/audio/transcriptions', {
       method: 'POST',
       headers: { Authorization: `Bearer ${cfg.apiKey}` },
       body: form,
     });
-    if (!res.ok) throw new Error(`Groq Whisper HTTP ${res.status}`);
+    if (!res.ok) throw new Error(`OpenAI Whisper HTTP ${res.status}`);
     const data = await res.json();
     return String(data?.text || '').trim();
   }
 
-  // Gemini inline audio transcription
-  const arrayBuffer = await audioBlob.arrayBuffer();
-  const bytes = new Uint8Array(arrayBuffer);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  const base64Audio = btoa(binary);
-  const mimeType = audioBlob.type || 'audio/webm';
+  // Gemini inline audio transcription (works for both Gemini key and fallback)
+  if (cfg.provider === 'gemini') {
+    const arrayBuffer = await audioBlob.arrayBuffer();
+    const bytes = new Uint8Array(arrayBuffer);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    const base64Audio = btoa(binary);
+    const mimeType = audioBlob.type || 'audio/webm';
+    const geminiModels = [...new Set([...(cfg.model ? [cfg.model] : []), ...GEMINI_PREFERRED_MODELS])];
 
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(cfg.apiKey)}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [
+    for (const gm of geminiModels.slice(0, 3)) {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+          gm
+        )}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [
               {
-                text: `Transcribe this spoken movie search query accurately. The speaker may speak Ukrainian, English, or Russian (preferred language hint: ${langHint}). Return ONLY the transcribed text without quotes or extra commentary.`,
-              },
-              {
-                inlineData: {
-                  mimeType,
-                  data: base64Audio,
-                },
+                parts: [
+                  {
+                    text: `Transcribe this spoken movie search query accurately. The speaker may speak Ukrainian, English, or Russian (preferred language hint: ${langHint}). Return ONLY the transcribed text without quotes or extra commentary.`,
+                  },
+                  {
+                    inlineData: {
+                      mimeType,
+                      data: base64Audio,
+                    },
+                  },
+                ],
               },
             ],
-          },
-        ],
-      }),
+          }),
+        }
+      );
+      if (res.ok) {
+        const data = await res.json();
+        return String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+      }
     }
-  );
-  if (!res.ok) throw new Error(`Gemini Audio HTTP ${res.status}`);
-  const data = await res.json();
-  return String(data?.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
+  }
+
+  throw new Error('Audio transcription unavailable for current AI provider');
 }
 
 export function isWebSpeechAvailable(): boolean {

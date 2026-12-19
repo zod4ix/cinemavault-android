@@ -9,9 +9,11 @@ import {
   Loader2,
   Mic,
   Search,
+  ClipboardPaste,
 } from 'lucide-react';
 import {
   AiProvider,
+  detectProviderFromKey,
   getAiSearchConfig,
   saveAiSearchConfig,
   testAiConnection,
@@ -23,6 +25,44 @@ interface AiSetupModalProps {
   onClose: () => void;
   onConfigured?: () => void;
 }
+
+const PROVIDER_META: Record<
+  AiProvider,
+  { label: string; badge: string; desc: string; consoleName: string; consoleUrl: string; placeholder: string }
+> = {
+  groq: {
+    label: 'Groq (Whisper + Qwen/Llama)',
+    badge: 'Рекомендовано',
+    desc: 'Безкоштовний миттєвий ключ без картки: Whisper v3 Turbo + Qwen / Llama.',
+    consoleName: 'Groq Console',
+    consoleUrl: 'https://console.groq.com/keys',
+    placeholder: 'gsk_...',
+  },
+  gemini: {
+    label: 'Google Gemini (2.5 / 2.0 Flash)',
+    badge: 'Безкоштовно',
+    desc: 'Автопідбір вільної моделі Gemini для пошуку за сюжетом та аудіо.',
+    consoleName: 'Google AI Studio',
+    consoleUrl: 'https://aistudio.google.com/apikey',
+    placeholder: 'AIzaSy...',
+  },
+  openrouter: {
+    label: 'OpenRouter (Free AI моделі)',
+    badge: 'Без картки',
+    desc: 'Доступ до безкоштовних моделей Llama 3.3, Qwen, Gemini без білінгу.',
+    consoleName: 'OpenRouter Keys',
+    consoleUrl: 'https://openrouter.ai/keys',
+    placeholder: 'sk-or-v1-...',
+  },
+  openai: {
+    label: 'OpenAI (GPT-4o mini + Whisper)',
+    badge: 'PRO',
+    desc: 'Офіційний OpenAI API для точного розпізнавання голосу й сюжету.',
+    consoleName: 'OpenAI Platform',
+    consoleUrl: 'https://platform.openai.com/api-keys',
+    placeholder: 'sk-proj-...',
+  },
+};
 
 export const AiSetupModal: React.FC<AiSetupModalProps> = ({
   isOpen,
@@ -39,7 +79,16 @@ export const AiSetupModal: React.FC<AiSetupModalProps> = ({
     const cfg = getAiSearchConfig();
     setProvider(cfg.provider);
     setApiKey(cfg.apiKey);
-    setStatus(cfg.apiKey ? { ok: true, message: 'Ключ збережено і готовий до роботи.' } : null);
+    setStatus(
+      cfg.apiKey
+        ? {
+            ok: true,
+            message: `Підключено: ${PROVIDER_META[cfg.provider]?.label || cfg.provider}${
+              cfg.model ? ` (${cfg.model})` : ''
+            }`,
+          }
+        : null
+    );
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -49,31 +98,58 @@ export const AiSetupModal: React.FC<AiSetupModalProps> = ({
 
   if (!isOpen) return null;
 
-  const providerUrl =
-    provider === 'gemini'
-      ? 'https://aistudio.google.com/apikey'
-      : 'https://console.groq.com/keys';
+  const verifyAndSaveKey = async (rawKey: string, hintProvider: AiProvider) => {
+    const cleanKey = rawKey.trim();
+    const detected = detectProviderFromKey(cleanKey) || hintProvider;
+    setProvider(detected);
+    setApiKey(cleanKey);
+    setTesting(true);
+    setStatus(null);
+    const res = await testAiConnection(detected, cleanKey);
+    setTesting(false);
+    setStatus({ ok: res.ok, message: res.message });
+    if (res.ok) {
+      saveAiSearchConfig({
+        provider: res.provider,
+        apiKey: cleanKey,
+        model: res.model || '',
+      });
+      onConfigured?.();
+    }
+  };
 
   const handleTestAndSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanKey = apiKey.trim();
-    setTesting(true);
-    setStatus(null);
-    const res = await testAiConnection(provider, cleanKey);
-    setTesting(false);
-    setStatus(res);
-    if (res.ok) {
-      saveAiSearchConfig({ provider, apiKey: cleanKey });
-      onConfigured?.();
+    await verifyAndSaveKey(apiKey, provider);
+  };
+
+  const handlePasteAndConnect = async () => {
+    try {
+      const clip = (await navigator.clipboard.readText()).trim();
+      if (!clip || clip.length < 12) {
+        setStatus({
+          ok: false,
+          message: 'Буфер обміну порожній або не містить API-ключ. Вставте ключ у поле нижче.',
+        });
+        return;
+      }
+      await verifyAndSaveKey(clip, provider);
+    } catch {
+      setStatus({
+        ok: false,
+        message: 'Немає доступу до буфера обміну — вставте ключ у поле нижче та натисніть «Перевірити і зберегти».',
+      });
     }
   };
 
   const handleClear = () => {
     setApiKey('');
-    saveAiSearchConfig({ apiKey: '' });
+    saveAiSearchConfig({ apiKey: '', model: '' });
     setStatus(null);
     onConfigured?.();
   };
+
+  const activeMeta = PROVIDER_META[provider];
 
   return (
     <div
@@ -99,7 +175,7 @@ export const AiSetupModal: React.FC<AiSetupModalProps> = ({
                 ШІ-пошук за описом та голосом (VoxFlow Engine)
               </h3>
               <p className="text-xs text-slate-400 truncate">
-                Шукайте фільми за сюжетом або голосом (УКР / ENG / РУС)
+                Автоматичний підбір доступної моделі • УКР / ENG / РУС
               </p>
             </div>
           </div>
@@ -114,15 +190,65 @@ export const AiSetupModal: React.FC<AiSetupModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="p-4 sm:p-6 overflow-y-auto space-y-5 custom-scrollbar">
+        <div className="p-4 sm:p-6 overflow-y-auto space-y-4 custom-scrollbar">
+          {/* 1-Tap VoxFlow Auto Connect */}
+          <div className="p-4 rounded-2xl bg-gradient-to-br from-amber-500/10 via-[#151a2e] to-purple-500/10 border border-amber-400/35 space-y-3">
+            <div className="flex items-center gap-2 text-xs sm:text-sm font-black text-amber-300">
+              <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>Миттєве підключення ШІ в 1 дотик</span>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Скопіюйте будь-який ключ (<strong>Groq</strong> <code className="text-amber-300">gsk_...</code>,{' '}
+              <strong>Gemini</strong> <code className="text-amber-300">AIza...</code>,{' '}
+              <strong>OpenRouter</strong> <code className="text-amber-300">sk-or-...</code> або{' '}
+              <strong>OpenAI</strong> <code className="text-amber-300">sk-...</code>) і натисніть кнопку — програма
+              сама розпізнає провайдера та підбере робочу модель!
+            </p>
+            <button
+              type="button"
+              onClick={handlePasteAndConnect}
+              disabled={testing}
+              className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 hover:from-amber-300 hover:to-yellow-400 disabled:opacity-50 text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg transition-all tv-btn-focus focus:outline-none"
+            >
+              {testing ? <Loader2 className="w-4 h-4 animate-spin" /> : <ClipboardPaste className="w-4 h-4" />}
+              <span>Вставити з буфера і підключити</span>
+            </button>
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => openExternalDownload('https://console.groq.com/keys')}
+                className="py-2 px-2 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-emerald-300 text-[11px] font-bold flex items-center justify-center gap-1"
+              >
+                <ExternalLink className="w-3 h-3 shrink-0" />
+                <span>Free ключ Groq</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openExternalDownload('https://aistudio.google.com/apikey')}
+                className="py-2 px-2 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-sky-300 text-[11px] font-bold flex items-center justify-center gap-1"
+              >
+                <ExternalLink className="w-3 h-3 shrink-0" />
+                <span>Free Gemini</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openExternalDownload('https://openrouter.ai/keys')}
+                className="py-2 px-2 rounded-xl bg-white/5 hover:bg-white/15 border border-white/10 text-purple-300 text-[11px] font-bold flex items-center justify-center gap-1"
+              >
+                <ExternalLink className="w-3 h-3 shrink-0" />
+                <span>Free OpenRouter</span>
+              </button>
+            </div>
+          </div>
+
           {/* Capabilities */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
             <div className="p-3 rounded-2xl bg-purple-500/10 border border-purple-500/25 flex items-start gap-2.5">
               <Search className="w-4 h-4 text-purple-400 shrink-0 mt-0.5" />
               <div>
                 <div className="font-bold text-white">Пошук за описом сюжету</div>
                 <div className="text-slate-300 mt-0.5">
-                  Напишіть або скажіть: «фільм, де сни всередині снів» — ШІ миттєво знайде точну назву.
+                  «Фільм, де сни всередині снів» — ШІ миттєво знайде точну назву.
                 </div>
               </div>
             </div>
@@ -131,104 +257,76 @@ export const AiSetupModal: React.FC<AiSetupModalProps> = ({
               <div>
                 <div className="font-bold text-white">Студійне розпізнавання голосу</div>
                 <div className="text-slate-300 mt-0.5">
-                  Працює українською, англійською та російською через мікрофон або AI Whisper.
+                  Українська, англійська та російська через мікрофон або AI Whisper.
                 </div>
               </div>
             </div>
           </div>
 
-          {/* Step 1: Choose Provider */}
+          {/* Provider selector */}
           <div className="space-y-2">
             <label className="text-xs font-extrabold text-slate-300 uppercase tracking-wider">
-              Крок 1. Оберіть безкоштовний ШІ-провайдер:
+              Оберіть провайдер вручну (або просто вставте ключ):
             </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setProvider('gemini');
-                  setStatus(null);
-                }}
-                className={`p-3 rounded-2xl border text-left transition-all tv-btn-focus focus:outline-none ${
-                  provider === 'gemini'
-                    ? 'bg-purple-600/20 border-purple-400 text-white shadow-lg'
-                    : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-black text-sm">Google Gemini 2.5 Flash</span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold">
-                    Безкоштовно
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-400 mt-1">
-                  Найкраще розуміє українську, сюжет фільмів та аудіозапис голосу.
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setProvider('groq');
-                  setStatus(null);
-                }}
-                className={`p-3 rounded-2xl border text-left transition-all tv-btn-focus focus:outline-none ${
-                  provider === 'groq'
-                    ? 'bg-purple-600/20 border-purple-400 text-white shadow-lg'
-                    : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-black text-sm">Groq (Whisper + Llama)</span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold">
-                    Швидкий
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-400 mt-1">
-                  Ультрашвидке розпізнавання мовлення Whisper v3 Turbo + Llama 3.3.
-                </p>
-              </button>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {(['groq', 'gemini', 'openrouter', 'openai'] as AiProvider[]).map((pid) => {
+                const meta = PROVIDER_META[pid];
+                return (
+                  <button
+                    key={pid}
+                    type="button"
+                    onClick={() => {
+                      setProvider(pid);
+                      setStatus(null);
+                    }}
+                    className={`p-2.5 rounded-2xl border text-left transition-all tv-btn-focus focus:outline-none ${
+                      provider === pid
+                        ? 'bg-purple-600/20 border-purple-400 text-white shadow-lg'
+                        : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="font-black text-xs sm:text-sm truncate">{meta.label}</span>
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold shrink-0">
+                        {meta.badge}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-1 line-clamp-2">{meta.desc}</p>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          {/* Step 2: Get API Key */}
-          <div className="p-4 rounded-2xl bg-white/5 border border-white/10 space-y-3">
-            <div className="text-xs font-extrabold text-amber-300 uppercase tracking-wider">
-              Крок 2. Отримайте особистий ключ за 30 секунд:
-            </div>
-            <ol className="text-xs text-slate-300 space-y-1.5 list-decimal list-inside leading-relaxed">
-              <li>
-                Натисніть кнопку нижче, щоб відкрити{' '}
-                <strong>{provider === 'gemini' ? 'Google AI Studio' : 'Groq Console'}</strong>.
-              </li>
-              <li>Увійдіть через Google-акаунт та натисніть <strong>Create API Key</strong>.</li>
-              <li>Скопіюйте ключ та вставте його в поле нижче.</li>
-            </ol>
-            <button
-              type="button"
-              onClick={() => openExternalDownload(providerUrl)}
-              className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 font-black text-xs flex items-center justify-center gap-2 shadow-lg transition-all tv-btn-focus focus:outline-none"
-            >
-              <ExternalLink className="w-4 h-4" />
-              <span>
-                Отримати ключ у {provider === 'gemini' ? 'Google AI Studio' : 'Groq Console'}
-              </span>
-            </button>
-          </div>
-
-          {/* Step 3: Paste & Verify Key */}
+          {/* Paste & Verify Key Form */}
           <form onSubmit={handleTestAndSave} className="space-y-3">
-            <label className="text-xs font-extrabold text-slate-300 uppercase tracking-wider block">
-              Крок 3. Вставте API ключ і перевірте роботу:
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-extrabold text-slate-300 uppercase tracking-wider">
+                Вставте API ключ і перевірте зв’язок:
+              </label>
+              <button
+                type="button"
+                onClick={() => openExternalDownload(activeMeta.consoleUrl)}
+                className="text-[11px] font-bold text-amber-300 hover:underline flex items-center gap-1"
+              >
+                <ExternalLink className="w-3 h-3" />
+                <span>{activeMeta.consoleName}</span>
+              </button>
+            </div>
+
             <div className="flex flex-col sm:flex-row gap-2">
               <div className="flex-1 flex items-center gap-2 bg-[#0d1322] border border-white/15 focus-within:border-purple-400 rounded-xl px-3 py-2">
                 <KeyRound className="w-4 h-4 text-purple-400 shrink-0" />
                 <input
                   type="password"
                   value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  placeholder={provider === 'gemini' ? 'AIzaSy...' : 'gsk_...'}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setApiKey(val);
+                    const det = detectProviderFromKey(val);
+                    if (det) setProvider(det);
+                  }}
+                  placeholder={activeMeta.placeholder}
                   className="flex-1 min-w-0 bg-transparent text-sm text-white placeholder-slate-500 focus:outline-none"
                 />
               </div>
@@ -256,11 +354,11 @@ export const AiSetupModal: React.FC<AiSetupModalProps> = ({
                     : 'bg-red-500/15 border-red-500/35 text-red-300'
                 }`}
               >
-                <div className="flex items-center gap-2">
+                <div className="flex items-start gap-2">
                   {status.ok ? (
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
                   ) : (
-                    <AlertCircle className="w-4 h-4 shrink-0" />
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                   )}
                   <span>{status.message}</span>
                 </div>

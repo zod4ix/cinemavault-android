@@ -469,6 +469,80 @@ function mapEpornerEntry(v: any, forceAnim = false): MediaItem {
   };
 }
 
+export function getVipProxyImageUrl(url: string): string {
+  if (!url || url.startsWith('data:')) return url;
+  return `${getVelvetWorkerUrl()}/api/vip/img?u=${encodeURIComponent(url)}`;
+}
+
+// Track which adult hosts are directly reachable from THIS device's network (ISP / 5G safe!)
+const hostProbeCache: { at: number; map: Record<string, boolean> | null } = { at: 0, map: null };
+
+async function probeSingleHost(url: string, timeoutMs = 2200): Promise<boolean> {
+  try {
+    if (Capacitor.isNativePlatform()) {
+      const r = await CapacitorHttp.get({
+        url,
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs,
+      });
+      return r.status >= 200 && r.status < 500;
+    }
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      await fetch(url, {
+        method: 'HEAD',
+        mode: 'no-cors',
+        ...(ctrl ? { signal: ctrl.signal } : {}),
+      });
+      return true;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  } catch {
+    return false;
+  }
+}
+
+async function getReachableHostMap(): Promise<Record<string, boolean>> {
+  if (hostProbeCache.map && Date.now() - hostProbeCache.at < 10 * 60 * 1000) {
+    return hostProbeCache.map;
+  }
+  const checks: Array<[string, string]> = [
+    ['ph', 'https://www.pornhub.com/favicon.ico'],
+    ['xv', 'https://www.xvideos.com/favicon.ico'],
+    ['xves', 'https://www.xvideos.es/favicon.ico'],
+    ['yp', 'https://www.youporn.com/favicon.ico'],
+    ['xh', 'https://xhamster.com/favicon.ico'],
+    ['pt', 'https://www.porntrex.com/favicon.ico'],
+    ['dj', 'https://dojki.com/favicon.ico'],
+    ['po', 'https://pornone.com/favicon.ico'],
+    ['ep', 'https://www.eporner.com/favicon.ico'],
+    ['rt', 'https://embed.redtube.com/favicon.ico'],
+    ['pg', 'https://www.porngo.com/favicon.ico'],
+    ['nv', 'https://www.nuvid.com/favicon.ico'],
+    ['3m', 'https://www.3movs.com/favicon.ico'],
+    ['xz', 'https://www.xozilla.com/favicon.ico'],
+  ];
+  const entries = await Promise.all(
+    checks.map(async ([k, u]) => [k, await probeSingleHost(u)] as const)
+  );
+  const map: Record<string, boolean> = Object.fromEntries(entries);
+  hostProbeCache.at = Date.now();
+  hostProbeCache.map = map;
+  return map;
+}
+
+function getSourceKeyFromId(id: string): string {
+  const m = String(id || '').match(/^vip-([a-z0-9]+)-/i);
+  return m ? m[1].toLowerCase() : 'ep';
+}
+
+function isGoodPoster(p: unknown): boolean {
+  const s = String(p || '').trim();
+  return /^https?:\/\//i.test(s) && !/\.svg(\?|$)|lightbox-blank|data:image/i.test(s);
+}
+
 export async function fetchVelvetCatalog(options: {
   genre?: VelvetGenreId;
   query?: string;
@@ -489,7 +563,7 @@ export async function fetchVelvetCatalog(options: {
   const isAnim = genre === 'hentai' || genre === 'animation3d';
   const minLengthSec = isAnim ? 600 : 1800;
 
-  // Fetch 12+ source Cloudflare Worker Edge Catalog + direct client Eporner (capped so Eporner never dominates)
+  // Fetch Worker 14-source Edge Catalog + Client Eporner + Reachability Probe in parallel
   const workerEndpoint = query
     ? `${getVelvetWorkerUrl()}/api/vip/search?q=${encodeURIComponent(query)}&genre=${genre}&page=${page}`
     : `${getVelvetWorkerUrl()}/api/vip/catalog?genre=${genre}&page=${page}&order=${sortBy}`;
@@ -511,7 +585,7 @@ export async function fetchVelvetCatalog(options: {
     effectiveQuery
   )}&per_page=20&page=${page}&thumbsize=big&order=${apiOrder}&gay=0&lq=0&format=json`;
 
-  const [workerItems, epornerItems] = await Promise.all([
+  const [workerItems, epornerItems, reachable] = await Promise.all([
     httpGetJson(workerEndpoint, 5800)
       .then((workerData) =>
         workerData?.ok && Array.isArray(workerData.items)
@@ -532,12 +606,34 @@ export async function fetchVelvetCatalog(options: {
           .map((v) => mapEpornerEntry(v, isAnim));
       })
       .catch(() => [] as MediaItem[]),
+    getReachableHostMap(),
   ]);
 
-  // Interleave Worker 12-source feed first so diverse providers always lead!
+  const anyProbePassed = Object.values(reachable).some(Boolean);
+  const sanitizePlayableItem = (raw: MediaItem): MediaItem | null => {
+    if (!raw || !isGoodPoster(raw.posterPath) || !isUncensoredFullTitle(raw.title)) return null;
+    let item = { ...raw };
+    if (item.posterPath.includes('THUMBNUM')) {
+      item.posterPath = item.posterPath.replace(/THUMBNUM/g, '15');
+      item.backdropPath = item.posterPath;
+    }
+    const srcKey = getSourceKeyFromId(String(item.id));
+    if (srcKey === 'xv' && anyProbePassed && !reachable.xv && reachable.xves) {
+      const cleanXvId = String(item.id).replace(/^vip-xv-/, '');
+      item.id = `vip-xves-${cleanXvId}`;
+      item.externalUrl = `https://www.xvideos.es/embedframe/${cleanXvId}`;
+    } else if (anyProbePassed && reachable[srcKey] === false) {
+      return null;
+    }
+    return item;
+  };
+
+  // Interleave Worker multi-source feed first so diverse reachable providers always lead!
   const seen = new Set<string>();
   const merged: MediaItem[] = [];
-  const pushUnique = (item: MediaItem) => {
+  const pushUnique = (rawItem: MediaItem) => {
+    const item = sanitizePlayableItem(rawItem);
+    if (!item) return;
     const key = String(item.title || '')
       .toLowerCase()
       .replace(/[^a-zа-я0-9]/gi, '')

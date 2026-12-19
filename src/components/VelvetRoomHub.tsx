@@ -20,6 +20,7 @@ import { MediaItem, MediaSource, TorrentItem } from '../types/movie';
 import {
   clearVelvetSession,
   fetchVelvetCatalog,
+  getVipProxyImageUrl,
   resolveVelvetSources,
   searchVelvetTorrents,
   VELVET_GENRES,
@@ -262,6 +263,16 @@ export const VelvetRoomHub: React.FC<VelvetRoomHubProps> = ({
                 <img
                   src={heroItem.posterPath}
                   alt={heroItem.title}
+                  onError={(e) => {
+                    const img = e.currentTarget;
+                    if (!img.dataset.proxyTried && heroItem.posterPath.startsWith('http')) {
+                      img.dataset.proxyTried = '1';
+                      img.src = getVipProxyImageUrl(heroItem.posterPath);
+                      return;
+                    }
+                    img.onerror = null;
+                    img.src = createPosterFallback(heroItem.title, heroItem.year, heroItem.rating);
+                  }}
                   className="w-full h-full object-cover"
                 />
                 <div className="absolute inset-0 bg-gradient-to-t md:bg-gradient-to-r from-[#13060d] via-[#13060d]/35 to-transparent" />
@@ -350,11 +361,14 @@ export const VelvetRoomHub: React.FC<VelvetRoomHubProps> = ({
                       alt={item.title}
                       loading="lazy"
                       onError={(e) => {
-                        (e.target as HTMLImageElement).src = createPosterFallback(
-                          item.title,
-                          item.year,
-                          item.rating
-                        );
+                        const img = e.currentTarget;
+                        if (!img.dataset.proxyTried && item.posterPath.startsWith('http')) {
+                          img.dataset.proxyTried = '1';
+                          img.src = getVipProxyImageUrl(item.posterPath);
+                          return;
+                        }
+                        img.onerror = null;
+                        img.src = createPosterFallback(item.title, item.year, item.rating);
                       }}
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                     />
@@ -437,6 +451,16 @@ export const VelvetRoomHub: React.FC<VelvetRoomHubProps> = ({
               <img
                 src={selectedItem.posterPath}
                 alt={selectedItem.title}
+                onError={(e) => {
+                  const img = e.currentTarget;
+                  if (!img.dataset.proxyTried && selectedItem.posterPath.startsWith('http')) {
+                    img.dataset.proxyTried = '1';
+                    img.src = getVipProxyImageUrl(selectedItem.posterPath);
+                    return;
+                  }
+                  img.onerror = null;
+                  img.src = createPosterFallback(selectedItem.title, selectedItem.year, selectedItem.rating);
+                }}
                 className="w-full h-full object-cover"
               />
               <div className="absolute inset-0 bg-gradient-to-t from-[#13060d] via-black/40 to-transparent" />
