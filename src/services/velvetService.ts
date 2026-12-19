@@ -15,6 +15,18 @@ export interface VipPaymentConfig {
   card1: string;
   card2: string;
   supportTelegramUrl: string;
+  hasTelegramCardPay?: boolean;
+  paymentLink2m?: string;
+  paymentLink1y?: string;
+  currency?: string;
+}
+
+export interface VipCardCheckoutResult {
+  ok: boolean;
+  mode?: 'telegram_invoice' | 'payment_link' | 'card_request';
+  checkoutUrl?: string;
+  requestId?: string;
+  error?: string;
 }
 
 export interface VipPaymentRequestStatus {
@@ -308,14 +320,48 @@ export async function fetchVipPaymentConfig(): Promise<VipPaymentConfig> {
   try {
     const data = await httpGetJson(`${getVelvetWorkerUrl()}/api/vip/config`, 4500);
     if (data?.ok) {
+      const cleanCard = (v: unknown) => {
+        const s = String(v || '').trim();
+        return /налаштуйте через/i.test(s) ? '' : s;
+      };
       return {
-        card1: String(data.card1 || '').trim(),
-        card2: String(data.card2 || '').trim(),
+        card1: cleanCard(data.card1),
+        card2: cleanCard(data.card2),
         supportTelegramUrl: String(data.supportTelegramUrl || '').trim(),
+        hasTelegramCardPay: Boolean(data.hasTelegramCardPay),
+        paymentLink2m: String(data.paymentLink2m || '').trim(),
+        paymentLink1y: String(data.paymentLink1y || '').trim(),
+        currency: String(data.currency || 'USD').trim(),
       };
     }
   } catch {}
   return { card1: '', card2: '', supportTelegramUrl: '' };
+}
+
+export async function createVipCardCheckout(params: {
+  planId: '2m' | '1y';
+  customerName: string;
+  contact: string;
+  note?: string;
+  cardVariant?: 'card1' | 'card2';
+}): Promise<VipCardCheckoutResult> {
+  try {
+    const res = await fetch(`${getVelvetWorkerUrl()}/api/vip/create-card-checkout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...params,
+        deviceId: getVelvetDeviceId(),
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.ok) {
+      return data;
+    }
+    return { ok: false, error: data?.error || 'Не вдалося ініціалізувати оплату.' };
+  } catch {
+    return { ok: false, error: 'Помилка мережі. Спробуйте ще раз.' };
+  }
 }
 
 export async function submitVipPaymentRequest(params: {
@@ -361,7 +407,7 @@ export async function checkVipPaymentRequestStatus(
 const GENRE_QUERIES: Record<VelvetGenreId, string> = {
   all: 'full movie',
   novelties: 'full movie',
-  feature: 'full movie feature',
+  feature: 'porn movie',
   hentai: 'hentai uncensored',
   animation3d: '3d hentai',
   romance: 'erotic full movie',
@@ -546,94 +592,64 @@ export async function fetchVelvetCatalog(options: {
   return merged;
 }
 
-function epornerHashToBase36(hex32: string): string {
-  return [0, 1, 2, 3]
-    .map((i) => parseInt(hex32.slice(i * 8, i * 8 + 8), 16).toString(36))
-    .join('');
-}
-
-async function extractEpornerClientDirect(epId: string): Promise<Array<{ label: string; url: string; quality: string }>> {
-  const embedUrl = `https://www.eporner.com/embed/${encodeURIComponent(epId)}/`;
+async function extractRedTubeClientHls(rtId: string): Promise<Array<{ label: string; url: string; quality: string }>> {
+  const embedUrl = `https://embed.redtube.com/?id=${encodeURIComponent(rtId)}`;
   const out: Array<{ label: string; url: string; quality: string }> = [];
   try {
     let html = '';
-    let cookieHeader = '';
-
     if (Capacitor.isNativePlatform()) {
       const r = await CapacitorHttp.get({
         url: embedUrl,
         headers: {
           'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/136.0.0.0 Mobile Safari/537.36',
+          Referer: 'https://www.redtube.com/',
         },
         connectTimeout: 5500,
         readTimeout: 5500,
       });
       html = typeof r.data === 'string' ? r.data : '';
-      const rawCookie = r.headers?.['Set-Cookie'] || r.headers?.['set-cookie'] || '';
-      if (rawCookie) {
-        cookieHeader = String(rawCookie)
-          .split(',')
-          .map((c) => c.split(';')[0].trim())
-          .filter(Boolean)
-          .join('; ');
-      }
     } else {
-      const r = await fetch(embedUrl, { credentials: 'include' });
+      const r = await fetch(embedUrl);
       if (r.ok) html = await r.text();
     }
 
-    const hMatch = html.match(/hash\s*[:=]\s*['"]([a-f0-9]{32})['"]/i);
-    if (!hMatch) return out;
+    const fvMatch = html.match(/flashvars_vid\d+\s*=\s*(\{[\s\S]*?\});/);
+    if (!fvMatch) return out;
+    const obj = JSON.parse(fvMatch[1]);
+    const hlsDef = Array.isArray(obj?.mediaDefinitions)
+      ? obj.mediaDefinitions.find((d: any) => d?.format === 'hls' && d?.videoUrl)
+      : null;
+    if (!hlsDef?.videoUrl) return out;
 
-    const b36 = epornerHashToBase36(hMatch[1]);
-    const xhrUrl = `https://www.eporner.com/xhr/video/${encodeURIComponent(
-      epId
-    )}?hash=${b36}&domain=www.eporner.com&fallback=false`;
+    const defUrl = String(hlsDef.videoUrl).startsWith('/')
+      ? `https://embed.redtube.com${hlsDef.videoUrl}`
+      : String(hlsDef.videoUrl);
 
-    let cfg: any = null;
+    let defs: any[] = [];
     if (Capacitor.isNativePlatform()) {
-      const headers: Record<string, string> = {
-        Referer: embedUrl,
-        'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/136.0.0.0 Mobile Safari/537.36',
-      };
-      if (cookieHeader) headers.Cookie = cookieHeader;
-      const xRes = await CapacitorHttp.get({
-        url: xhrUrl,
-        headers,
+      const dr = await CapacitorHttp.get({
+        url: defUrl,
+        headers: { Referer: embedUrl },
         connectTimeout: 5500,
         readTimeout: 5500,
       });
-      cfg = typeof xRes.data === 'string' ? JSON.parse(xRes.data) : xRes.data;
+      defs = typeof dr.data === 'string' ? JSON.parse(dr.data) : Array.isArray(dr.data) ? dr.data : [];
     } else {
-      const xRes = await fetch(xhrUrl, {
-        credentials: 'include',
-        headers: { Referer: embedUrl },
-      });
-      if (xRes.ok) cfg = await xRes.json();
+      const dr = await fetch(defUrl);
+      if (dr.ok) defs = await dr.json();
     }
 
-    const mp4Map = cfg?.sources?.mp4 || {};
-    for (const [qLabel, srcObj] of Object.entries<any>(mp4Map)) {
-      const src = srcObj?.src;
-      if (
-        src &&
-        typeof src === 'string' &&
-        src.startsWith('http') &&
-        !src.includes('/na.mp4')
-      ) {
-        const cleanQ = /2160|4k/i.test(qLabel)
-          ? '4K'
-          : /1080/i.test(qLabel)
-            ? '1080p'
-            : /720/i.test(qLabel)
-              ? '720p'
-              : /480/i.test(qLabel)
-                ? '480p'
-                : '720p';
+    if (Array.isArray(defs)) {
+      const sorted = [...defs]
+        .filter((d) => d?.videoUrl && typeof d.videoUrl === 'string')
+        .sort((a, b) => Number(b.quality || 0) - Number(a.quality || 0));
+      for (const d of sorted) {
+        const qNum = String(d.quality || '720');
+        const qLabel = qNum.includes('1080') ? '1080p' : qNum.includes('720') ? '720p' : '480p';
         out.push({
-          label: `👑 Direct MP4 ${qLabel} (Без реклами)`,
-          url: src,
-          quality: cleanQ,
+          label: `👑 RedTube HLS ${qNum}p (Швидкий потік)`,
+          url: d.videoUrl,
+          quality: qLabel,
         });
       }
     }
@@ -661,7 +677,7 @@ async function extractArchiveDirect(identifier: string): Promise<Array<{ label: 
 }
 
 /**
- * Resolves direct fast MP4 streams (bound to user's own IP!) + clean AdBlocked embed for any VIP movie.
+ * Resolves the resource's OWN native player first (zero 61s hotlink placeholders) + fast HLS / Archive MP4 mirrors.
  */
 export async function resolveVelvetSources(item: MediaItem): Promise<MediaSource[]> {
   const rawId = String(item.id);
@@ -677,56 +693,80 @@ export async function resolveVelvetSources(item: MediaItem): Promise<MediaSource
         ? `https://archive.org/embed/${encodeURIComponent(cleanId)}`
         : `https://www.eporner.com/embed/${cleanId}/`);
 
-  let directStreams: Array<{ label: string; url: string; quality: string }> = [];
-
-  if (isArchive) {
-    directStreams = await extractArchiveDirect(cleanId);
-  } else if (!isRedTube) {
-    // Eporner: extract directly on user's device/IP so MP4 URL returns 200 OK with zero ads!
-    directStreams = await extractEpornerClientDirect(cleanId);
-  }
-
   const servers: MediaSource['servers'] = [];
   const qualities: MediaSource['qualities'] = [];
 
-  for (let i = 0; i < directStreams.length; i++) {
-    const ds = directStreams[i];
-    qualities.push({ label: ds.quality as any, url: ds.url });
+  if (isRedTube) {
+    // Extract direct RedTube chunked HLS (.m3u8) first, then RedTube native iframe player
+    const rtHls = await extractRedTubeClientHls(cleanId);
+    for (let i = 0; i < rtHls.length; i++) {
+      const ds = rtHls[i];
+      qualities.push({ label: ds.quality as any, url: ds.url });
+      servers.push({
+        id: `velvet-rt-hls-${cleanId}-${i}`,
+        name: ds.label,
+        badge: `${ds.quality} HLS`,
+        url: ds.url,
+        mode: 'native',
+        langs: ['EN'],
+      });
+    }
     servers.push({
-      id: `velvet-direct-${cleanId}-${i}`,
-      name: ds.label,
-      badge: `${ds.quality} Direct`,
-      url: ds.url,
-      mode: 'native',
+      id: `velvet-embed-${cleanId}`,
+      name: '🎬 Плеєр ресурсу (RedTube)',
+      badge: 'Resource Player',
+      url: embedUrl,
+      mode: 'embed',
+      langs: ['EN'],
+    });
+  } else if (isArchive) {
+    // Archive.org's own player first + direct MP4 backup
+    servers.push({
+      id: `velvet-embed-${cleanId}`,
+      name: '🎬 Плеєр ресурсу (Archive.org)',
+      badge: 'Resource Player',
+      url: embedUrl,
+      mode: 'embed',
+      langs: ['EN'],
+    });
+    const archDirect = await extractArchiveDirect(cleanId);
+    for (let i = 0; i < archDirect.length; i++) {
+      const ds = archDirect[i];
+      qualities.push({ label: ds.quality as any, url: ds.url });
+      servers.push({
+        id: `velvet-direct-${cleanId}-${i}`,
+        name: ds.label,
+        badge: `${ds.quality} MP4`,
+        url: ds.url,
+        mode: 'native',
+        langs: ['EN'],
+      });
+    }
+  } else {
+    // Eporner: launch Eporner's OWN resource player directly (avoids hotlinked MP4 -> 61s na.mp4 redirect!)
+    servers.push({
+      id: `velvet-embed-${cleanId}`,
+      name: '🎬 Плеєр ресурсу (Eporner HD/4K)',
+      badge: 'Resource Player',
+      url: embedUrl,
+      mode: 'embed',
       langs: ['EN'],
     });
   }
-
-  // Always include AdBlocked embed mirror as backup (or primary for RedTube)
-  servers.push({
-    id: `velvet-embed-${cleanId}`,
-    name: isRedTube
-      ? '⚡ RedTube VIP Mirror (AdBlock)'
-      : '⚡ Velvet CDN Player (Резервне дзеркало)',
-    badge: 'HD/4K Mirror',
-    url: embedUrl,
-    mode: 'embed',
-    langs: ['EN'],
-  });
 
   if (qualities.length === 0) {
     qualities.push({ label: '1080p', url: embedUrl, isEmbed: true });
   }
 
-  const primaryIsDirect = directStreams.length > 0;
+  const primaryIsNative = servers[0].mode === 'native';
 
   return [
     {
       id: servers[0].id,
-      provider: primaryIsDirect ? 'Velvet Direct MP4' : 'Velvet CDN Mirror',
+      provider: primaryIsNative ? 'Velvet Direct HLS' : 'Resource Player',
       title: servers[0].name,
-      type: primaryIsDirect ? 'online' : 'embed',
-      embedUrl: primaryIsDirect ? undefined : embedUrl,
+      type: primaryIsNative ? 'online' : 'embed',
+      embedUrl: primaryIsNative ? undefined : embedUrl,
       audioTracks: [{ id: 'orig', name: 'Original Audio', language: 'en', isDefault: true }],
       qualities,
       status: 'working',

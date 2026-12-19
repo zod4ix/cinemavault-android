@@ -54,14 +54,24 @@ function generateVipKeyCode(planId) {
   return `${prefix}-${rand(4)}-${rand(4)}`;
 }
 
-async function tgCall(env, method, payload) {
-  if (!env.TELEGRAM_BOT_TOKEN) return null;
-  const res = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/${method}`, {
+async function tgCallWithToken(token, method, payload) {
+  if (!token) return null;
+  const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
   return res.json().catch(() => null);
+}
+
+async function tgCall(env, method, payload) {
+  return tgCallWithToken(env.TELEGRAM_BOT_TOKEN, method, payload);
+}
+
+function cleanPublicConfigValue(val) {
+  const s = String(val || '').trim();
+  if (!s || /налаштуйте через/i.test(s)) return '';
+  return s;
 }
 
 async function getBotConfig(env, key, fallback = '') {
@@ -357,7 +367,204 @@ async function handleAdminAction(url, env) {
   );
 }
 
-async function handleAdminPanel(request, url, env) {
+async function handleCreateCardCheckout(request, env, originUrl) {
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    return jsonRes({ ok: false, error: 'Некоректний запит' }, 400);
+  }
+
+  const planId = body.planId === '1y' ? '1y' : '2m';
+  const customerName = String(body.customerName || '').trim().slice(0, 100);
+  const contact = String(body.contact || '').trim().slice(0, 120);
+  const note = String(body.note || '').trim().slice(0, 200);
+  const cardVariant = body.cardVariant === 'card2' ? 'card2' : 'card1';
+  const deviceId = String(body.deviceId || '').trim().slice(0, 80);
+
+  if (!customerName && !contact) {
+    return jsonRes(
+      { ok: false, error: 'Введіть ваше ім’я та Email або @Telegram для отримання ключа.' },
+      400
+    );
+  }
+
+  const reqId = `REQ-${Date.now().toString(36).toUpperCase()}`;
+  const amountUsd = planId === '1y' ? Number(env.PLAN_1Y_PRICE_USD || 50) : Number(env.PLAN_2M_PRICE_USD || 10);
+  const now = Date.now();
+  const combinedContact = [customerName, contact].filter(Boolean).join(' • ');
+
+  if (env.DB) {
+    await env.DB.prepare(
+      `INSERT INTO payment_requests
+        (id, tg_user_id, tg_username, tg_first_name, device_id, plan_id, amount_usd, card_variant, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
+    )
+      .bind(reqId, contact || customerName || 'in-app', combinedContact, note, deviceId, planId, amountUsd, cardVariant, now, now)
+      .run();
+  }
+
+  const adminId = String(env.ADMIN_CHAT_ID || '420594878');
+  const secret = env.ADMIN_SECRET || env.TELEGRAM_BOT_TOKEN || 'cv-secret';
+  const sig2m = await signAdminAction(secret, `${reqId}:approve_2m`);
+  const sig1y = await signAdminAction(secret, `${reqId}:approve_1y`);
+  const sigRej = await signAdminAction(secret, `${reqId}:reject`);
+  const link2m = `${originUrl}/admin/action?req=${encodeURIComponent(reqId)}&op=approve_2m&sig=${sig2m}`;
+  const link1y = `${originUrl}/admin/action?req=${encodeURIComponent(reqId)}&op=approve_1y&sig=${sig1y}`;
+  const linkRej = `${originUrl}/admin/action?req=${encodeURIComponent(reqId)}&op=reject&sig=${sigRej}`;
+
+  // 1. Real Telegram Bot Payments API (Visa / Mastercard / GPay / Apple Pay via BotFather provider_token)
+  const payBotToken = (await getBotConfig(env, 'vip_pay_bot_token', '')) || env.VIP_PAYMENT_BOT_TOKEN || '';
+  const providerToken = (await getBotConfig(env, 'tg_provider_token', '')) || env.TELEGRAM_PROVIDER_TOKEN || '';
+  const currency = ((await getBotConfig(env, 'pay_currency', 'USD')) || 'USD').toUpperCase();
+
+  if (payBotToken && providerToken) {
+    const amountMinor =
+      currency === 'UAH'
+        ? Math.round((planId === '1y' ? 2050 : 415) * 100)
+        : Math.round(amountUsd * 100);
+    const inv = await tgCallWithToken(payBotToken, 'createInvoiceLink', {
+      title: `VIP Кінозал 18+ (${planId === '1y' ? '1 Рік' : '2 Місяці'})`,
+      description: `Повний доступ до VIP Кінозалу CinemaVault PRO. Замовлення ${reqId}.`,
+      payload: JSON.stringify({ reqId, planId, deviceId }),
+      provider_token: providerToken,
+      currency,
+      prices: [
+        {
+          label: planId === '1y' ? 'Абонемент VIP на 365 днів' : 'Абонемент VIP на 60 днів',
+          amount: amountMinor,
+        },
+      ],
+    });
+
+    if (inv?.ok && inv?.result) {
+      await tgCall(env, 'sendMessage', {
+        chat_id: adminId,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+        text: [
+          `💳 <b>ВІДКРИТО TELEGRAM-ОПЛАТУ КАРТКОЮ (${reqId})</b>`,
+          `💰 Тариф: <b>${planId === '1y' ? '1 рік ($50)' : '2 місяці ($10)'}</b>`,
+          `👤 Клієнт: <code>${escapeHtml(combinedContact)}</code>`,
+          `⏳ Після оплати карткою у Telegram ключ видасться автоматично.`,
+        ].join('\n'),
+      });
+      return jsonRes({
+        ok: true,
+        mode: 'telegram_invoice',
+        checkoutUrl: inv.result,
+        requestId: reqId,
+      });
+    }
+  }
+
+  // 2. Direct bank checkout URL (WayForPay / LiqPay / Monobank Jar configured in /admin/panel)
+  const paymentLink = await getBotConfig(env, planId === '1y' ? 'payment_link_1y' : 'payment_link_2m', '');
+  if (paymentLink && /^https?:\/\//i.test(paymentLink)) {
+    await tgCall(env, 'sendMessage', {
+      chat_id: adminId,
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
+      text: [
+        `💳 <b>ПЕРЕХІД НА ОПЛАТУ КАРТКОЮ (${reqId})</b>`,
+        `💰 Тариф: <b>${planId === '1y' ? '1 рік ($50)' : '2 місяці ($10)'}</b>`,
+        `👤 Клієнт: <code>${escapeHtml(combinedContact)}</code>`,
+        note ? `📝 Примітка: <code>${escapeHtml(note)}</code>` : '',
+        '',
+        `👉 <a href="${link2m}">✅ ПІДТВЕРДИТИ 2 МІС ($10)</a>`,
+        `👉 <a href="${link1y}">👑 ПІДТВЕРДИТИ 1 РІК ($50)</a>`,
+        `👉 <a href="${linkRej}">❌ Відхилити</a>`,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    });
+    return jsonRes({
+      ok: true,
+      mode: 'payment_link',
+      checkoutUrl: paymentLink,
+      requestId: reqId,
+    });
+  }
+
+  // 3. Direct Card transfer / Tracked Checkout order
+  await tgCall(env, 'sendMessage', {
+    chat_id: adminId,
+    parse_mode: 'HTML',
+    disable_web_page_preview: true,
+    text: [
+      `🎬 <b>ЗАМОВЛЕННЯ ОПЛАТИ VIP КІНОЗАЛУ (${reqId})</b>`,
+      `💰 Тариф: <b>${planId === '1y' ? '1 рік ($50)' : '2 місяці ($10)'}</b>`,
+      `👤 Клієнт: <code>${escapeHtml(combinedContact)}</code>`,
+      note ? `📝 Деталі оплати: <code>${escapeHtml(note)}</code>` : '',
+      '',
+      `👉 <a href="${link2m}">✅ ПІДТВЕРДИТИ 2 МІС ($10)</a>`,
+      `👉 <a href="${link1y}">👑 ПІДТВЕРДИТИ 1 РІК ($50)</a>`,
+      `👉 <a href="${linkRej}">❌ Відхилити</a>`,
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  });
+
+  return jsonRes({
+    ok: true,
+    mode: 'card_request',
+    requestId: reqId,
+  });
+}
+
+async function handleTelegramPaymentWebhook(request, env) {
+  let update = {};
+  try {
+    update = await request.json();
+  } catch {
+    return jsonRes({ ok: true });
+  }
+  const payBotToken = (await getBotConfig(env, 'vip_pay_bot_token', '')) || env.VIP_PAYMENT_BOT_TOKEN || env.TELEGRAM_BOT_TOKEN || '';
+
+  if (update.pre_checkout_query?.id) {
+    await tgCallWithToken(payBotToken, 'answerPreCheckoutQuery', {
+      pre_checkout_query_id: update.pre_checkout_query.id,
+      ok: true,
+    });
+    return jsonRes({ ok: true });
+  }
+
+  const sp = update.message?.successful_payment;
+  if (sp) {
+    let meta = {};
+    try {
+      meta = JSON.parse(sp.invoice_payload || '{}');
+    } catch {}
+    const reqId = String(meta.reqId || `TG-${Date.now().toString(36).toUpperCase()}`);
+    const planId = meta.planId === '1y' ? '1y' : '2m';
+    const { keyCode, durationDays } = await issueAccessKey(env, planId, 'tg-card-pay', reqId);
+
+    if (env.DB && meta.reqId) {
+      await env.DB.prepare('UPDATE payment_requests SET status = ?, issued_key = ?, updated_at = ? WHERE id = ?')
+        .bind('approved', keyCode, Date.now(), meta.reqId)
+        .run();
+    }
+
+    if (update.message?.chat?.id) {
+      await tgCallWithToken(payBotToken, 'sendMessage', {
+        chat_id: update.message.chat.id,
+        parse_mode: 'HTML',
+        text: `🎉 <b>Оплата пройшла успішно!</b>\n\nВаш VIP-ключ (${durationDays} днів):\n<code>${escapeHtml(keyCode)}</code>\n\nДодаток CinemaVault PRO вже розблоковано автоматично (або вставте цей ключ вручну).`,
+      });
+    }
+
+    const adminId = String(env.ADMIN_CHAT_ID || '420594878');
+    await tgCall(env, 'sendMessage', {
+      chat_id: adminId,
+      parse_mode: 'HTML',
+      text: `💰 <b>АВТОМАТИЧНА ОПЛАТА КАРТКОЮ (${reqId})</b>\nТариф: <b>${planId === '1y' ? '1 рік' : '2 міс'}</b> • Сума: ${(Number(sp.total_amount || 0) / 100).toFixed(2)} ${escapeHtml(sp.currency)}\n🔑 Видано ключ: <code>${escapeHtml(keyCode)}</code>`,
+    });
+  }
+
+  return jsonRes({ ok: true });
+}
+
+async function handleAdminPanel(request, url, env, originUrl) {
   const secret = env.ADMIN_SECRET || env.TELEGRAM_BOT_TOKEN || '';
   const token = url.searchParams.get('token') || '';
   if (!secret || token !== secret) {
@@ -372,7 +579,25 @@ async function handleAdminPanel(request, url, env) {
       await setBotConfig(env, 'card_1', String(form.get('card_1') || '').trim());
       await setBotConfig(env, 'card_2', String(form.get('card_2') || '').trim());
       await setBotConfig(env, 'support_tg', String(form.get('support_tg') || '').trim());
-      notice = '✅ Реквізити обох карток і контакт підтримки збережено!';
+      await setBotConfig(env, 'payment_link_2m', String(form.get('payment_link_2m') || '').trim());
+      await setBotConfig(env, 'payment_link_1y', String(form.get('payment_link_1y') || '').trim());
+      await setBotConfig(env, 'vip_pay_bot_token', String(form.get('vip_pay_bot_token') || '').trim());
+      await setBotConfig(env, 'tg_provider_token', String(form.get('tg_provider_token') || '').trim());
+      await setBotConfig(env, 'pay_currency', String(form.get('pay_currency') || 'USD').trim().toUpperCase());
+      notice = '✅ Налаштування оплати, карток і Telegram Pay збережено!';
+    } else if (act === 'set_webhook') {
+      const payToken = (await getBotConfig(env, 'vip_pay_bot_token', '')) || '';
+      if (!payToken) {
+        notice = '⚠️ Спочатку введіть токен окремого VIP-бота для оплат!';
+      } else {
+        const hookRes = await tgCallWithToken(payToken, 'setWebhook', {
+          url: `${originUrl}/api/vip/tg-payment-webhook`,
+          allowed_updates: ['pre_checkout_query', 'message'],
+        });
+        notice = hookRes?.ok
+          ? '✅ Telegram Card Webhook активовано! Оплати карткою тепер автоматично видають ключі.'
+          : `⚠️ Помилка webhook: ${escapeHtml(hookRes?.description || 'невідома')}`;
+      }
     } else if (act === 'gen_2m' || act === 'gen_1y') {
       const { keyCode, durationDays } = await issueAccessKey(
         env,
@@ -384,30 +609,55 @@ async function handleAdminPanel(request, url, env) {
     }
   }
 
-  const c1 = await getBotConfig(env, 'card_1', '');
-  const c2 = await getBotConfig(env, 'card_2', '');
+  const c1 = cleanPublicConfigValue(await getBotConfig(env, 'card_1', ''));
+  const c2 = cleanPublicConfigValue(await getBotConfig(env, 'card_2', ''));
   const sup = await getBotConfig(env, 'support_tg', env.PUBLIC_SUPPORT_TG || '');
+  const pl2m = await getBotConfig(env, 'payment_link_2m', '');
+  const pl1y = await getBotConfig(env, 'payment_link_1y', '');
+  const payBot = await getBotConfig(env, 'vip_pay_bot_token', '');
+  const provTok = await getBotConfig(env, 'tg_provider_token', '');
+  const payCur = await getBotConfig(env, 'pay_currency', 'USD');
 
   return htmlRes(
     `<!DOCTYPE html><html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>VIP Кінозал — Адмін-панель</title></head>
-    <body style="background:#08050b;color:#f8fafc;font-family:system-ui,sans-serif;padding:24px;max-width:640px;margin:auto">
+    <body style="background:#08050b;color:#f8fafc;font-family:system-ui,sans-serif;padding:24px;max-width:680px;margin:auto">
       <h1 style="color:#fbbf24">👑 Адмін-панель VIP Кінозал 18+</h1>
       ${notice ? `<div style="padding:12px 16px;border-radius:12px;background:#064e3b;border:1px solid #10b981;margin-bottom:18px">${notice}</div>` : ''}
       <form method="POST" style="display:flex;flex-direction:column;gap:14px;background:#140918;padding:20px;border-radius:16px;border:1px solid #fbbf2440">
         <input type="hidden" name="act" value="save_cards" />
-        <label><b>💳 Варіант оплати №1 (Картка UA / Monobank / Приват):</b>
-          <input name="card_1" value="${escapeHtml(c1)}" placeholder="5375 4141 .... .... (Ім'я Прізвище)" style="width:100%;box-sizing:border-box;margin-top:6px;padding:10px;border-radius:10px;border:1px solid #475569;background:#09050e;color:#fff" />
+        <h3 style="margin:0;color:#38bdf8">1. Автоматична оплата карткою через Telegram (Visa / MC / Apple Pay)</h3>
+        <p style="margin:0;font-size:12px;color:#cbd5e1">У @BotFather → /mybots → створіть окремого платіжного бота (не чіпаючи особистий бот) → Payments → підключіть LiqPay / Portmone / WayForPay / Stripe (це картки, НЕ зірки).</p>
+        <label><b>🤖 Токен окремого VIP-бота для прийому оплат:</b>
+          <input name="vip_pay_bot_token" value="${escapeHtml(payBot)}" placeholder="123456789:AAH..." style="width:100%;box-sizing:border-box;margin-top:6px;padding:10px;border-radius:10px;border:1px solid #475569;background:#09050e;color:#fff" />
         </label>
-        <label><b>💳 Варіант оплати №2 (Друга / Міжнародна картка):</b>
-          <input name="card_2" value="${escapeHtml(c2)}" placeholder="4149 4991 .... .... або IBAN / PayPal" style="width:100%;box-sizing:border-box;margin-top:6px;padding:10px;border-radius:10px;border:1px solid #475569;background:#09050e;color:#fff" />
+        <label><b>🔐 Telegram Payments Provider Token (з @BotFather → Payments):</b>
+          <input name="tg_provider_token" value="${escapeHtml(provTok)}" placeholder="284685063:LIVE:... або LiqPay/Portmone token" style="width:100%;box-sizing:border-box;margin-top:6px;padding:10px;border-radius:10px;border:1px solid #475569;background:#09050e;color:#fff" />
         </label>
-        <label><b>💬 Публічний контакт / окремий Telegram-нік підтримки (необов'язково, НЕ особистий бот):</b>
+        <label><b>💱 Валюта рахунку (USD або UAH):</b>
+          <input name="pay_currency" value="${escapeHtml(payCur)}" placeholder="USD" style="width:100%;box-sizing:border-box;margin-top:6px;padding:10px;border-radius:10px;border:1px solid #475569;background:#09050e;color:#fff" />
+        </label>
+        <hr style="border-color:#ffffff1a;width:100%" />
+        <h3 style="margin:0;color:#fbbf24">2. Прямі посилання на оплату (WayForPay / LiqPay / Monobank Банка) або 2 картки</h3>
+        <label><b>🔗 Посилання оплати на 2 міс ($10):</b>
+          <input name="payment_link_2m" value="${escapeHtml(pl2m)}" placeholder="https://send.monobank.ua/jar/..." style="width:100%;box-sizing:border-box;margin-top:6px;padding:10px;border-radius:10px;border:1px solid #475569;background:#09050e;color:#fff" />
+        </label>
+        <label><b>🔗 Посилання оплати на 1 рік ($50):</b>
+          <input name="payment_link_1y" value="${escapeHtml(pl1y)}" placeholder="https://send.monobank.ua/jar/..." style="width:100%;box-sizing:border-box;margin-top:6px;padding:10px;border-radius:10px;border:1px solid #475569;background:#09050e;color:#fff" />
+        </label>
+        <label><b>💳 Картка №1 (Monobank / Приват / Visa / MC):</b>
+          <input name="card_1" value="${escapeHtml(c1)}" placeholder="5375 4141 .... .... • ПІБ" style="width:100%;box-sizing:border-box;margin-top:6px;padding:10px;border-radius:10px;border:1px solid #475569;background:#09050e;color:#fff" />
+        </label>
+        <label><b>💳 Картка №2 (Резервна / Міжнародна):</b>
+          <input name="card_2" value="${escapeHtml(c2)}" placeholder="4149 4991 .... .... • ПІБ" style="width:100%;box-sizing:border-box;margin-top:6px;padding:10px;border-radius:10px;border:1px solid #475569;background:#09050e;color:#fff" />
+        </label>
+        <label><b>💬 Публічний контакт підтримки (Telegram-нік, НЕ особистий бот):</b>
           <input name="support_tg" value="${escapeHtml(sup)}" placeholder="https://t.me/your_support_nick" style="width:100%;box-sizing:border-box;margin-top:6px;padding:10px;border-radius:10px;border:1px solid #475569;background:#09050e;color:#fff" />
         </label>
-        <button type="submit" style="padding:12px;border-radius:12px;border:none;background:#f59e0b;color:#000;font-weight:900;cursor:pointer">Зберегти реквізити</button>
+        <button type="submit" style="padding:12px;border-radius:12px;border:none;background:#f59e0b;color:#000;font-weight:900;cursor:pointer">💾 Зберегти всі налаштування</button>
       </form>
       <div style="display:flex;gap:12px;margin-top:18px;flex-wrap:wrap">
+        <form method="POST"><input type="hidden" name="act" value="set_webhook" /><button type="submit" style="padding:12px 18px;border-radius:12px;border:none;background:#0284c7;color:#fff;font-weight:800;cursor:pointer">🔗 Активувати Telegram Card Webhook</button></form>
         <form method="POST"><input type="hidden" name="act" value="gen_2m" /><button type="submit" style="padding:12px 18px;border-radius:12px;border:none;background:#7c3aed;color:#fff;font-weight:800;cursor:pointer">🔑 Згенерувати ключ 2 міс ($10)</button></form>
         <form method="POST"><input type="hidden" name="act" value="gen_1y" /><button type="submit" style="padding:12px 18px;border-radius:12px;border:none;background:#be123c;color:#fff;font-weight:800;cursor:pointer">👑 Згенерувати ключ 1 рік ($50)</button></form>
       </div>
@@ -419,7 +669,7 @@ async function handleAdminPanel(request, url, env) {
 
 const GENRE_QUERIES = {
   all: 'full movie',
-  feature: 'full movie feature',
+  feature: 'porn movie',
   novelties: 'full movie',
   romance: 'erotic full movie',
   hentai: 'hentai uncensored',
@@ -766,20 +1016,37 @@ export default {
       }
 
       if (path === '/api/vip/config' && request.method === 'GET') {
-        const card1 = await getBotConfig(env, 'card_1', '');
-        const card2 = await getBotConfig(env, 'card_2', '');
+        const card1 = cleanPublicConfigValue(await getBotConfig(env, 'card_1', ''));
+        const card2 = cleanPublicConfigValue(await getBotConfig(env, 'card_2', ''));
         const supportTelegramUrl = await getBotConfig(env, 'support_tg', env.PUBLIC_SUPPORT_TG || '');
+        const paymentLink2m = await getBotConfig(env, 'payment_link_2m', '');
+        const paymentLink1y = await getBotConfig(env, 'payment_link_1y', '');
+        const payBotToken = (await getBotConfig(env, 'vip_pay_bot_token', '')) || env.VIP_PAYMENT_BOT_TOKEN || '';
+        const providerToken = (await getBotConfig(env, 'tg_provider_token', '')) || env.TELEGRAM_PROVIDER_TOKEN || '';
+        const currency = ((await getBotConfig(env, 'pay_currency', 'USD')) || 'USD').toUpperCase();
         return jsonRes({
           ok: true,
           card1,
           card2,
           supportTelegramUrl,
+          hasTelegramCardPay: Boolean(payBotToken && providerToken),
+          paymentLink2m,
+          paymentLink1y,
+          currency,
           plans: [
             { id: '2m', months: 2, days: 60, priceUsd: Number(env.PLAN_2M_PRICE_USD || 10) },
             { id: '1y', months: 12, days: 365, priceUsd: Number(env.PLAN_1Y_PRICE_USD || 50) },
           ],
-          hasCardsConfigured: Boolean(card1 && card2),
+          hasCardsConfigured: Boolean(card1 || card2 || (payBotToken && providerToken) || paymentLink2m || paymentLink1y),
         });
+      }
+
+      if (path === '/api/vip/create-card-checkout' && request.method === 'POST') {
+        return handleCreateCardCheckout(request, env, originUrl);
+      }
+
+      if (path === '/api/vip/tg-payment-webhook' && request.method === 'POST') {
+        return handleTelegramPaymentWebhook(request, env);
       }
 
       if (path === '/api/vip/request-key' && request.method === 'POST') {
@@ -806,7 +1073,7 @@ export default {
       }
 
       if (path === '/admin/panel') {
-        return handleAdminPanel(request, url, env);
+        return handleAdminPanel(request, url, env, originUrl);
       }
 
       if (path === '/api/vip/activate' && request.method === 'POST') {

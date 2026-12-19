@@ -263,7 +263,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     osdTimerRef.current = setTimeout(() => setOsdMessage(null), 1750);
   }, []);
 
-  const isVipRoom = Boolean(media.isVelvetVip);
+  const isVipRoom = Boolean(media.isVelvetVip || String(media.id || '').startsWith('vip-'));
 
   // Background ensure IDs + UA dubbing lookup for current season (skipped in VIP 18+ room!)
   const [serversVersion, setServersVersion] = useState<number>(0);
@@ -795,9 +795,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   // Watchdog: never leave the loading overlay stuck forever if an embed doesn't fire onLoad/videoState
   useEffect(() => {
     if (!iframeLoading) return;
-    const timer = setTimeout(() => setIframeLoading(false), 8500);
+    const timer = setTimeout(() => setIframeLoading(false), isVipRoom ? 1800 : 8500);
     return () => clearTimeout(timer);
-  }, [iframeLoading, effectiveEmbedUrl]);
+  }, [iframeLoading, effectiveEmbedUrl, isVipRoom]);
 
   // Ensure landscape lock & desktop power-save blocker are released when closing player
   useEffect(() => {
@@ -943,7 +943,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         : `${media.id}-s${activeSeason}e${activeEpisode}`
       : episodeId;
 
-    const saved = storageService.getProgress(media.id, effectiveEpisodeId);
+    const saved = isVipRoom ? undefined : storageService.getProgress(media.id, effectiveEpisodeId);
     const initialTime =
       saved?.currentTime && saved.duration > 0 && saved.currentTime < saved.duration - 15
         ? saved.currentTime
@@ -977,7 +977,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         setCurrentTime(curSec);
         if (durSec > 0) setDuration(durSec);
         setIsPlaying(playing);
-        if (durSec > 10) {
+        if (!isVipRoom && durSec > 10) {
           storageService.saveProgress({
             mediaId: media.id,
             mediaSnapshot: media,
@@ -998,7 +998,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
       window.__cinemaOnNativePlayerClosed = (curSec, durSec, fallbackToWeb) => {
         if (isCleanedUp) return;
-        if (durSec > 10 && curSec > 2) {
+        if (!isVipRoom && durSec > 10 && curSec > 2) {
           storageService.saveProgress({
             mediaId: media.id,
             mediaSnapshot: media,
@@ -1388,8 +1388,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     forceHtml5Fallback,
   ]);
 
-  // Broadcast initial open action to connected devices in the ecosystem
+  // Broadcast initial open action to connected devices in the ecosystem (never broadcast VIP 18+ room!)
   useEffect(() => {
+    if (isVipRoom) return;
     authSyncService.broadcastPlaybackAction('open', {
       mediaId: media.id,
       mediaSnapshot: media,
@@ -1466,9 +1467,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     showOsd,
   ]);
 
-  // Periodic watch progress save
+  // Periodic watch progress save (never record VIP 18+ room to Home Watch History!)
   useEffect(() => {
-    if (!currentTime || !duration || duration <= 0) return;
+    if (isVipRoom || !currentTime || !duration || duration <= 0) return;
     const timer = setInterval(() => {
       const isCompleted = duration > 60 && currentTime >= duration * 0.94;
       storageService.saveProgress({
@@ -2316,56 +2317,60 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
             {/* Right: Scrollable Primary Player Controls (Never clipped, 100% D-Pad & Mouse accessible!) */}
             <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto scrollbar-none py-0.5 px-0.5 max-w-full">
-              {/* 1. LANGUAGE / AUDIO SELECTOR BUTTON */}
-              <button
-                ref={audioBtnRef}
-                type="button"
-                onClick={() => toggleMenu('audio')}
-                tabIndex={0}
-                className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 border whitespace-nowrap shrink-0 transition-all tv-btn-focus focus:outline-none ${
-                  activeMenu === 'audio'
-                    ? 'bg-amber-500 text-slate-950 border-amber-300 shadow-lg shadow-amber-500/30'
-                    : 'bg-amber-500/20 text-amber-300 border-amber-500/40 hover:bg-amber-500/30'
-                }`}
-                title="Змінити мову та озвучення (A)"
-              >
-                <Radio className="w-3.5 h-3.5 shrink-0" />
-                <span>Мова: {getCurrentAudioLabel()}</span>
-              </button>
+              {!(isVipRoom && !isNativeVideoMode) && (
+                <>
+                  {/* 1. LANGUAGE / AUDIO SELECTOR BUTTON */}
+                  <button
+                    ref={audioBtnRef}
+                    type="button"
+                    onClick={() => toggleMenu('audio')}
+                    tabIndex={0}
+                    className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 border whitespace-nowrap shrink-0 transition-all tv-btn-focus focus:outline-none ${
+                      activeMenu === 'audio'
+                        ? 'bg-amber-500 text-slate-950 border-amber-300 shadow-lg shadow-amber-500/30'
+                        : 'bg-amber-500/20 text-amber-300 border-amber-500/40 hover:bg-amber-500/30'
+                    }`}
+                    title="Змінити мову та озвучення (A)"
+                  >
+                    <Radio className="w-3.5 h-3.5 shrink-0" />
+                    <span>Мова: {getCurrentAudioLabel()}</span>
+                  </button>
 
-              {/* 2. QUALITY SELECTOR BUTTON */}
-              <button
-                ref={qualityBtnRef}
-                type="button"
-                onClick={() => toggleMenu('quality')}
-                tabIndex={0}
-                className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 border whitespace-nowrap shrink-0 transition-all tv-btn-focus focus:outline-none ${
-                  activeMenu === 'quality'
-                    ? 'bg-emerald-500 text-slate-950 border-emerald-300 shadow-lg shadow-emerald-500/30'
-                    : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30'
-                }`}
-                title="Змінити якість відео (Q)"
-              >
-                <Settings className="w-3.5 h-3.5 shrink-0" />
-                <span>Якість: {getCurrentQualityLabel()}</span>
-              </button>
+                  {/* 2. QUALITY SELECTOR BUTTON */}
+                  <button
+                    ref={qualityBtnRef}
+                    type="button"
+                    onClick={() => toggleMenu('quality')}
+                    tabIndex={0}
+                    className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 border whitespace-nowrap shrink-0 transition-all tv-btn-focus focus:outline-none ${
+                      activeMenu === 'quality'
+                        ? 'bg-emerald-500 text-slate-950 border-emerald-300 shadow-lg shadow-emerald-500/30'
+                        : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30'
+                    }`}
+                    title="Змінити якість відео (Q)"
+                  >
+                    <Settings className="w-3.5 h-3.5 shrink-0" />
+                    <span>Якість: {getCurrentQualityLabel()}</span>
+                  </button>
 
-              {/* 3. PRO MEDIA CENTER SETTINGS BUTTON */}
-              <button
-                ref={settingsBtnRef}
-                type="button"
-                onClick={() => toggleMenu('settings')}
-                tabIndex={0}
-                className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 border whitespace-nowrap shrink-0 transition-all tv-btn-focus focus:outline-none ${
-                  activeMenu === 'settings'
-                    ? 'bg-cyan-500 text-slate-950 border-cyan-300 shadow-lg shadow-cyan-500/30'
-                    : 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40 hover:bg-cyan-500/30'
-                }`}
-                title="Налаштування плеєра, звуку та проєктора (S)"
-              >
-                <Sliders className="w-3.5 h-3.5 shrink-0" />
-                <span>Налаштування</span>
-              </button>
+                  {/* 3. PRO MEDIA CENTER SETTINGS BUTTON */}
+                  <button
+                    ref={settingsBtnRef}
+                    type="button"
+                    onClick={() => toggleMenu('settings')}
+                    tabIndex={0}
+                    className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 border whitespace-nowrap shrink-0 transition-all tv-btn-focus focus:outline-none ${
+                      activeMenu === 'settings'
+                        ? 'bg-cyan-500 text-slate-950 border-cyan-300 shadow-lg shadow-cyan-500/30'
+                        : 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40 hover:bg-cyan-500/30'
+                    }`}
+                    title="Налаштування плеєра, звуку та проєктора (S)"
+                  >
+                    <Sliders className="w-3.5 h-3.5 shrink-0" />
+                    <span>Налаштування</span>
+                  </button>
+                </>
+              )}
 
               {/* 4. TORRENT STREAM BUTTON */}
               <button
@@ -3772,9 +3777,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       </div>
 
       {/* ========================================================
-          UNIFIED BOTTOM PLAYER CONTROL DOCK (FOR ALL SERVERS: REZKA, ASHDI, VIDEASY, NATIVE & TORRENTS)
-          100% accessible by TV/Projector Remote (D-Pad Down jumps right here!), Mouse & Touch!
+          UNIFIED BOTTOM PLAYER CONTROL DOCK (hidden in VIP resource-embed/torrent mode so the source's own player handles 100% of seek/quality/play directly!)
           ======================================================== */}
+      {!(isVipRoom && !isNativeVideoMode) && (
       <div
         className={`shrink-0 z-30 bg-[#07090e] border-t border-white/15 px-3 sm:px-5 py-2 space-y-2 transition-all duration-300 ${
           showControls
@@ -3982,6 +3987,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             </div>
           </div>
         </div>
+      )}
     </div>
   );
 };

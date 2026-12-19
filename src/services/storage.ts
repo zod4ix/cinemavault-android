@@ -86,13 +86,23 @@ async function idbGet(key: string): Promise<any> {
   }
 }
 
+function isVipMediaRecord(
+  mediaId?: string | number | null,
+  item?: { isVelvetVip?: boolean } | null
+): boolean {
+  const idStr = String(mediaId ?? '');
+  return idStr.startsWith('vip-') || Boolean(item?.isVelvetVip);
+}
+
 export const storageService = {
   getFavorites(): MediaItem[] {
     try {
       const data = localStorage.getItem(FAVORITES_KEY) || localStorage.getItem(LEGACY_FAVORITES_KEY);
       if (data) {
         const parsed = JSON.parse(data);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed.filter((item) => item && !isVipMediaRecord(item.id, item));
+        }
       }
     } catch {}
     return [];
@@ -115,6 +125,7 @@ export const storageService = {
   },
 
   toggleFavorite(item: MediaItem): boolean {
+    if (!item || isVipMediaRecord(item.id, item)) return false;
     const list = this.getFavorites();
     const deleted = new Set(this.getDeletedFavoriteIds());
     const idStr = item.id.toString();
@@ -150,10 +161,10 @@ export const storageService = {
         map.set(i.id.toString(), i);
       }
     });
-    // Merge incoming (excluding deleted)
+    // Merge incoming (excluding deleted & VIP room items)
     if (Array.isArray(incoming)) {
       incoming.forEach((i) => {
-        if (i && i.id && !deletedSet.has(i.id.toString())) {
+        if (i && i.id && !isVipMediaRecord(i.id, i) && !deletedSet.has(i.id.toString())) {
           map.set(i.id.toString(), i);
         }
       });
@@ -171,7 +182,18 @@ export const storageService = {
       const data = localStorage.getItem(HISTORY_KEY) || localStorage.getItem(LEGACY_HISTORY_KEY);
       if (data) {
         const parsed = JSON.parse(data);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          const clean = parsed.filter(
+            (i) => i && !isVipMediaRecord(i.mediaId, i.mediaSnapshot)
+          );
+          if (clean.length !== parsed.length) {
+            try {
+              localStorage.setItem(HISTORY_KEY, JSON.stringify(clean));
+              idbSet(HISTORY_KEY, clean);
+            } catch {}
+          }
+          return clean;
+        }
       }
     } catch {}
     return [];
@@ -179,6 +201,7 @@ export const storageService = {
 
   saveProgress(progress: PlaybackProgress): void {
     if (!progress || !progress.mediaId) return;
+    if (isVipMediaRecord(progress.mediaId, progress.mediaSnapshot)) return;
     const list = this.getHistory();
     const index = list.findIndex(
       (i) =>
@@ -218,7 +241,7 @@ export const storageService = {
     });
 
     incoming.forEach((inc) => {
-      if (!inc || !inc.mediaId) return;
+      if (!inc || !inc.mediaId || isVipMediaRecord(inc.mediaId, inc.mediaSnapshot)) return;
       const key = `${inc.mediaId}-${inc.episodeId || 'single'}`;
       const existing = map.get(key);
       if (!existing || (inc.lastUpdated || 0) > (existing.lastUpdated || 0)) {

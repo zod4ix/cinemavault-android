@@ -12,15 +12,15 @@ import {
   Flame,
   Lock,
   Copy,
-  Send,
   Clock,
   ExternalLink,
+  User,
 } from 'lucide-react';
 import {
   activateVelvetKey,
   checkVipPaymentRequestStatus,
+  createVipCardCheckout,
   fetchVipPaymentConfig,
-  submitVipPaymentRequest,
   VelvetVipSession,
   VipPaymentConfig,
 } from '../services/velvetService';
@@ -47,6 +47,7 @@ export const VelvetPaywallModal: React.FC<VelvetPaywallModalProps> = ({
   const [loadingConfig, setLoadingConfig] = useState<boolean>(false);
   const [copiedCard, setCopiedCard] = useState<'card1' | 'card2' | null>(null);
 
+  const [customerName, setCustomerName] = useState<string>('');
   const [contactInput, setContactInput] = useState<string>('');
   const [noteInput, setNoteInput] = useState<string>('');
   const [submittingReq, setSubmittingReq] = useState<boolean>(false);
@@ -85,7 +86,6 @@ export const VelvetPaywallModal: React.FC<VelvetPaywallModalProps> = ({
     };
   }, [isOpen, onClose]);
 
-  // Auto-poll approved key for a pending payment request
   useEffect(() => {
     if (!isOpen || !pendingReqId) return;
     let active = true;
@@ -107,13 +107,13 @@ export const VelvetPaywallModal: React.FC<VelvetPaywallModalProps> = ({
           localStorage.removeItem('cv_vip_pending_req_v1');
         } catch {}
         setPendingReqId(null);
-        setReqError('Оплату не підтверджено. Перевірте переказ або вкажіть контакт для зв’язку.');
+        setReqError('Оплату не підтверджено. Перевірте платіж або повторіть спробу.');
       } else {
-        setReqStatusText('Очікуємо підтвердження оплати... Ключ прийде сюди автоматично.');
+        setReqStatusText('Очікуємо завершення оплати... Щойно кошти надійдуть — VIP-ключ активується автоматично.');
       }
     };
     poll();
-    const timer = setInterval(poll, 5000);
+    const timer = setInterval(poll, 3500);
     return () => {
       active = false;
       clearInterval(timer);
@@ -121,6 +121,13 @@ export const VelvetPaywallModal: React.FC<VelvetPaywallModalProps> = ({
   }, [isOpen, pendingReqId, onUnlocked]);
 
   if (!isOpen) return null;
+
+  const hasCard1 = Boolean(config.card1 && !/налаштуйте через/i.test(config.card1));
+  const hasCard2 = Boolean(config.card2 && !/налаштуйте через/i.test(config.card2));
+  const hasOnlineCheckout = Boolean(
+    config.hasTelegramCardPay ||
+      (selectedPlan === '1y' ? config.paymentLink1y : config.paymentLink2m)
+  );
 
   const handleCopyCard = (which: 'card1' | 'card2', text: string) => {
     if (!text) return;
@@ -130,29 +137,43 @@ export const VelvetPaywallModal: React.FC<VelvetPaywallModalProps> = ({
     setTimeout(() => setCopiedCard(null), 2200);
   };
 
-  const handleSubmitPaid = async (e: React.FormEvent) => {
+  const handleCheckoutSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!contactInput.trim() && !noteInput.trim()) {
-      setReqError('Вкажіть ваш Telegram (@нік) або час/коментар переказу.');
+    if (!customerName.trim() || !contactInput.trim()) {
+      setReqError('Введіть ваше ім’я та Telegram (@нік) або Email.');
       return;
     }
     setSubmittingReq(true);
     setReqError('');
-    const res = await submitVipPaymentRequest({
+    const res = await createVipCardCheckout({
       planId: selectedPlan,
-      cardVariant: selectedCard,
+      customerName: customerName.trim(),
       contact: contactInput.trim(),
       note: noteInput.trim(),
+      cardVariant: selectedCard,
     });
     setSubmittingReq(false);
+
     if (res.ok && res.requestId) {
       setPendingReqId(res.requestId);
       try {
         localStorage.setItem('cv_vip_pending_req_v1', res.requestId);
       } catch {}
-      setReqStatusText('Заявку надіслано! Щойно адміністратор підтвердить переказ — кімната відкриється автоматично.');
+
+      if (res.checkoutUrl) {
+        openExternalDownload(res.checkoutUrl);
+        setReqStatusText(
+          res.mode === 'telegram_invoice'
+            ? 'Відкрито захищену оплату карткою через Telegram (Visa/Mastercard/GPay/Apple Pay). Після оплати доступ відкриється автоматично!'
+            : 'Відкрито сторінку оплати. Після завершення переказу VIP-кімната розблокується автоматично!'
+        );
+      } else {
+        setReqStatusText(
+          'Замовлення надіслано адміністратору в Telegram! Щойно платіж буде підтверджено — доступ відкриється автоматично.'
+        );
+      }
     } else {
-      setReqError(res.error || 'Не вдалося надіслати заявку.');
+      setReqError(res.error || 'Не вдалося оформити оплату.');
     }
   };
 
@@ -171,8 +192,7 @@ export const VelvetPaywallModal: React.FC<VelvetPaywallModalProps> = ({
     }
   };
 
-  const hasCard1 = Boolean(config.card1 && !config.card1.includes('налаштуйте через'));
-  const hasCard2 = Boolean(config.card2 && !config.card2.includes('налаштуйте через'));
+  const planPriceLabel = selectedPlan === '1y' ? '$50' : '$10';
 
   return (
     <div
@@ -232,23 +252,23 @@ export const VelvetPaywallModal: React.FC<VelvetPaywallModalProps> = ({
               </div>
               <div className="flex items-center gap-2">
                 <Flame className="w-4 h-4 text-rose-400 shrink-0" />
-                <span>Щоденні <strong>новинки</strong>, жанри + <strong>18+ мультики</strong></span>
+                <span>Свіжі <strong>новинки</strong> щодня, жанри + <strong>18+ мультики</strong></span>
               </div>
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span><strong>Прямі швидкі потоки</strong> HD/4K + стабільні торренти</span>
+                <span><strong>Приватна історія</strong> — не показується на головній</span>
               </div>
               <div className="flex items-center gap-2">
                 <Lock className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>Окремий <strong>пошук по назві</strong> суто в VIP Кінозалі</span>
+                <span>Окремий <strong>пошук по назві</strong> + P2P торренти</span>
               </div>
             </div>
           </div>
 
-          {/* Step 1: Select Tariff */}
+          {/* Step 1: Tariff */}
           <div className="space-y-2">
             <p className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
-              Крок 1. Оберіть абонемент:
+              1. Оберіть абонемент:
             </p>
             <div className="grid grid-cols-2 gap-3">
               <button
@@ -288,107 +308,32 @@ export const VelvetPaywallModal: React.FC<VelvetPaywallModalProps> = ({
             </div>
           </div>
 
-          {/* Step 2: 2 Card Payment Variants right on the Banner */}
-          <div className="space-y-2.5">
-            <p className="text-xs font-extrabold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-              <CreditCard className="w-4 h-4" />
-              <span>Крок 2. Оплатіть на одну з двох карток ({selectedPlan === '1y' ? '$50' : '$10'}):</span>
-            </p>
-
-            {loadingConfig ? (
-              <div className="p-4 rounded-xl bg-white/5 flex items-center gap-2 text-xs text-slate-300">
-                <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
-                <span>Завантажуємо реквізити оплати...</span>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div
-                  onClick={() => setSelectedCard('card1')}
-                  className={`p-3.5 rounded-2xl border cursor-pointer transition-all space-y-2 ${
-                    selectedCard === 'card1'
-                      ? 'bg-amber-500/15 border-amber-400'
-                      : 'bg-white/5 border-white/10 hover:border-white/25'
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-[11px] font-extrabold text-amber-300">
-                    <span>💳 Варіант №1 (Картка 1)</span>
-                    {selectedCard === 'card1' && <Check className="w-3.5 h-3.5 text-amber-400" />}
-                  </div>
-                  <div className="text-xs font-mono text-white break-all bg-black/40 p-2 rounded-lg border border-white/10">
-                    {hasCard1 ? config.card1 : 'Реквізити скоро з’являться — уточніть в підтримці'}
-                  </div>
-                  {hasCard1 && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleCopyCard('card1', config.card1);
-                      }}
-                      className="w-full py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[11px] flex items-center justify-center gap-1.5"
-                    >
-                      {copiedCard === 'card1' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedCard === 'card1' ? 'Скопійовано!' : 'Скопіювати картку 1'}</span>
-                    </button>
-                  )}
-                </div>
-
-                <div
-                  onClick={() => setSelectedCard('card2')}
-                  className={`p-3.5 rounded-2xl border cursor-pointer transition-all space-y-2 ${
-                    selectedCard === 'card2'
-                      ? 'bg-amber-500/15 border-amber-400'
-                      : 'bg-white/5 border-white/10 hover:border-white/25'
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-[11px] font-extrabold text-amber-300">
-                    <span>💳 Варіант №2 (Картка 2)</span>
-                    {selectedCard === 'card2' && <Check className="w-3.5 h-3.5 text-amber-400" />}
-                  </div>
-                  <div className="text-xs font-mono text-white break-all bg-black/40 p-2 rounded-lg border border-white/10">
-                    {hasCard2 ? config.card2 : 'Реквізити скоро з’являться — уточніть в підтримці'}
-                  </div>
-                  {hasCard2 && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleCopyCard('card2', config.card2);
-                      }}
-                      className="w-full py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-[11px] flex items-center justify-center gap-1.5"
-                    >
-                      {copiedCard === 'card2' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedCard === 'card2' ? 'Скопійовано!' : 'Скопіювати картку 2'}</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {config.supportTelegramUrl && (
-              <button
-                type="button"
-                onClick={() => openExternalDownload(config.supportTelegramUrl)}
-                className="w-full py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-sky-200 text-xs font-bold flex items-center justify-center gap-2"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                <span>Написати в Telegram підтримку (надіслати чек)</span>
-              </button>
-            )}
-          </div>
-
-          {/* Step 3: Confirm Payment & Auto-Receive Key */}
-          <form onSubmit={handleSubmitPaid} className="p-3.5 sm:p-4 rounded-2xl bg-white/5 border border-amber-500/25 space-y-3">
-            <div className="text-xs font-extrabold uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
-              <Send className="w-3.5 h-3.5" />
-              <span>Крок 3. Після оплати натисніть «Я оплатив(ла)» — ключ прийде автоматично:</span>
+          {/* Step 2: Clean Standard Checkout Form */}
+          <form
+            onSubmit={handleCheckoutSubmit}
+            className="p-4 rounded-2xl bg-white/5 border border-amber-500/30 space-y-3.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-extrabold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
+                <CreditCard className="w-4 h-4" />
+                <span>2. Оплата карткою / оформлення ({planPriceLabel}):</span>
+              </p>
+              <span className="text-[11px] text-emerald-300 font-bold">
+                Visa • Mastercard • Telegram Pay
+              </span>
             </div>
 
-            {pendingReqId ? (
-              <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-400/40 text-xs space-y-2">
+            {loadingConfig ? (
+              <div className="p-3 rounded-xl bg-black/30 flex items-center gap-2 text-xs text-slate-300">
+                <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+                <span>Завантажуємо платіжний шлюз...</span>
+              </div>
+            ) : pendingReqId ? (
+              <div className="p-3.5 rounded-xl bg-amber-500/15 border border-amber-400/40 text-xs space-y-2">
                 <div className="flex items-center justify-between font-bold text-amber-200">
                   <span className="flex items-center gap-1.5">
                     <Clock className="w-4 h-4 animate-spin" />
-                    Заявка #{pendingReqId} на перевірці
+                    Замовлення #{pendingReqId} в обробці
                   </span>
                   <button
                     type="button"
@@ -400,60 +345,167 @@ export const VelvetPaywallModal: React.FC<VelvetPaywallModalProps> = ({
                     }}
                     className="text-[11px] underline text-slate-300 hover:text-white"
                   >
-                    Створити нову
+                    Змінити / нове
                   </button>
                 </div>
-                <p className="text-slate-200">{reqStatusText}</p>
+                <p className="text-slate-200 leading-relaxed">{reqStatusText}</p>
               </div>
             ) : (
               <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    value={contactInput}
-                    onChange={(e) => setContactInput(e.target.value)}
-                    placeholder="Ваш Telegram @нік або ім'я"
-                    className="bg-[#120810] border border-white/15 focus:border-amber-400 rounded-xl px-3 py-2 text-xs sm:text-sm text-white placeholder-slate-500 focus:outline-none"
-                  />
+                {/* Customer details like standard checkout */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-300 flex items-center gap-1">
+                      <User className="w-3 h-3 text-amber-400" /> Ваше ім’я
+                    </label>
+                    <input
+                      type="text"
+                      value={customerName}
+                      onChange={(e) => setCustomerName(e.target.value)}
+                      placeholder="Наприклад: Олександр"
+                      className="w-full bg-[#120810] border border-white/15 focus:border-amber-400 rounded-xl px-3 py-2 text-xs sm:text-sm text-white placeholder-slate-500 focus:outline-none"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold text-slate-300">
+                      Telegram (@нік) або Email для чеку та ключа
+                    </label>
+                    <input
+                      type="text"
+                      value={contactInput}
+                      onChange={(e) => setContactInput(e.target.value)}
+                      placeholder="@username або mail@gmail.com"
+                      className="w-full bg-[#120810] border border-white/15 focus:border-amber-400 rounded-xl px-3 py-2 text-xs sm:text-sm text-white placeholder-slate-500 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {/* Optional Bank Card variants if configured by admin */}
+                {(hasCard1 || hasCard2) && (
+                  <div className="space-y-2 pt-1">
+                    <p className="text-[11px] font-bold text-slate-300">
+                      Або прямий переказ на картку (після переказу вкажіть останні 4 цифри нижче):
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {hasCard1 && (
+                        <div
+                          onClick={() => setSelectedCard('card1')}
+                          className={`p-3 rounded-xl border cursor-pointer transition-all space-y-1.5 ${
+                            selectedCard === 'card1'
+                              ? 'bg-amber-500/15 border-amber-400'
+                              : 'bg-black/35 border-white/10 hover:border-white/25'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between text-[11px] font-bold text-amber-300">
+                            <span>💳 Картка №1</span>
+                            {selectedCard === 'card1' && <Check className="w-3.5 h-3.5" />}
+                          </div>
+                          <div className="text-xs font-mono text-white break-all">{config.card1}</div>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleCopyCard('card1', config.card1);
+                            }}
+                            className="w-full py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500 hover:text-slate-950 text-amber-200 font-bold text-[11px] flex items-center justify-center gap-1 transition-colors"
+                          >
+                            {copiedCard === 'card1' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                            <span>{copiedCard === 'card1' ? 'Скопійовано!' : 'Скопіювати картку'}</span>
+                          </button>
+                        </div>
+                      )}
+                      {hasCard2 && (
+                        <div
+                          onClick={() => setSelectedCard('card2')}
+                          className={`p-3 rounded-xl border cursor-pointer transition-all space-y-1.5 ${
+                            selectedCard === 'card2'
+                              ? 'bg-amber-500/15 border-amber-400'
+                              : 'bg-black/35 border-white/10 hover:border-white/25'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between text-[11px] font-bold text-amber-300">
+                            <span>💳 Картка №2</span>
+                            {selectedCard === 'card2' && <Check className="w-3.5 h-3.5" />}
+                          </div>
+                          <div className="text-xs font-mono text-white break-all">{config.card2}</div>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleCopyCard('card2', config.card2);
+                            }}
+                            className="w-full py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500 hover:text-slate-950 text-amber-200 font-bold text-[11px] flex items-center justify-center gap-1 transition-colors"
+                          >
+                            {copiedCard === 'card2' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                            <span>{copiedCard === 'card2' ? 'Скопійовано!' : 'Скопіювати картку'}</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {!hasOnlineCheckout && (
                   <input
                     type="text"
                     value={noteInput}
                     onChange={(e) => setNoteInput(e.target.value)}
-                    placeholder="Час переказу або останні 4 цифри картки"
-                    className="bg-[#120810] border border-white/15 focus:border-amber-400 rounded-xl px-3 py-2 text-xs sm:text-sm text-white placeholder-slate-500 focus:outline-none"
+                    placeholder="Коментар (наприклад: час переказу або останні 4 цифри картки, необов’язково)"
+                    className="w-full bg-[#120810] border border-white/15 focus:border-amber-400 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none"
                   />
+                )}
+
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <button
+                    type="submit"
+                    disabled={submittingReq}
+                    className="flex-1 py-2.5 px-4 rounded-xl bg-gradient-to-r from-amber-500 via-yellow-500 to-rose-500 hover:brightness-110 disabled:opacity-50 text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg transition-all tv-btn-focus focus:outline-none"
+                  >
+                    {submittingReq ? <Loader2 className="w-4 h-4 animate-spin" /> : <CreditCard className="w-4 h-4" />}
+                    <span>
+                      {hasOnlineCheckout
+                        ? `Оплатити карткою ${planPriceLabel} (Telegram / Bank Pay)`
+                        : hasCard1 || hasCard2
+                          ? `Я оплатив(ла) ${planPriceLabel} — отримати ключ`
+                          : `Оформити доступ ${planPriceLabel} — надіслати заявку`}
+                    </span>
+                  </button>
+
+                  {config.supportTelegramUrl && (
+                    <button
+                      type="button"
+                      onClick={() => openExternalDownload(config.supportTelegramUrl)}
+                      className="py-2.5 px-3.5 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/35 text-sky-200 text-xs font-bold flex items-center justify-center gap-1.5 shrink-0"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Підтримка</span>
+                    </button>
+                  )}
                 </div>
-                <button
-                  type="submit"
-                  disabled={submittingReq}
-                  className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 disabled:opacity-50 text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg transition-all tv-btn-focus focus:outline-none"
-                >
-                  {submittingReq ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
-                  <span>Я оплатив(ла) {selectedPlan === '1y' ? '$50' : '$10'} — отримати ключ</span>
-                </button>
+
                 {reqError && <p className="text-xs text-rose-400 font-semibold">{reqError}</p>}
               </>
             )}
           </form>
 
-          {/* Direct Key Input */}
+          {/* Step 3: Direct Key Input */}
           <form onSubmit={handleActivate} className="p-3.5 sm:p-4 rounded-2xl bg-black/50 border border-amber-500/35 space-y-2.5">
             <label className="text-xs font-extrabold uppercase tracking-wider text-amber-300 flex items-center gap-2">
               <KeyRound className="w-4 h-4" />
-              <span>Вже маєте ключ доступу? Введіть його нижче:</span>
+              <span>3. Вже маєте ключ доступу? Введіть його нижче:</span>
             </label>
             <div className="flex flex-col sm:flex-row gap-2">
               <input
                 type="text"
                 value={keyInput}
                 onChange={(e) => setKeyInput(e.target.value)}
-                placeholder="Наприклад: CV-VIP2M-XXXX-XXXX"
+                placeholder="Наприклад: CV-VIP1Y-XXXX-XXXX"
                 className="flex-1 bg-[#140910] border border-amber-500/30 focus:border-amber-400 rounded-xl px-3.5 py-2.5 text-sm font-mono text-white placeholder-slate-500 focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={loadingKey || !keyInput.trim()}
-                className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 disabled:opacity-50 text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg transition-all tv-btn-focus focus:outline-none shrink-0"
+                className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 disabled:opacity-50 text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg transition-all tv-btn-focus focus:outline-none shrink-0"
               >
                 {loadingKey ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
                 <span>Увійти в VIP Кінозал</span>
