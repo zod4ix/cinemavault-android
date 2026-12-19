@@ -1,14 +1,14 @@
 {
   "name": "cinemavault-app",
   "private": true,
-  "version": "3.8.2",
+  "version": "3.8.3",
   "description": "CinemaVault PRO (Vinegret.Net) — 4K HDR Online Cinema, Multi-Language Audio & Live Sports",
   "author": {
     "name": "Vinegret.Net (CinemaVault PRO)",
     "url": "https://vinegret.net"
   },
   "homepage": "https://vinegret.net/prostye-poleznye-programmy-dlja-windows/",
-  "releaseNotes": "• 🚀 ОФІЦІЙНИЙ РЕЛІЗ 3.8.2: МАКСИМАЛЬНА СТАБІЛЬНІСТЬ LIVE-СПОРТУ ТА 24/7 HLS:\n• 🌐 ДИНАМІЧНІ ДЗЕРКАЛА STREAMFREE: автоматичний health-check і failover між strmfree.st / strmfree.pk / streamfree.top із кешуванням живого домену.\n• 🛡️ CIRCUIT BREAKER + STALE-WHILE-REVALIDATE КЕШ: розклад і live-матчі ніколи не затираються порожнім результатом при тимчасовому збої API.\n• ⚡ РОЗУМНИЙ HLS WATCHDOG І ЛОКАЛЬНИЙ CORS-ПРОКСІ: збільшені таймаути (10-15с), авто-відновлення та перемикання при зависанні >8с, кнопка швидкого ретраю та локальний /hls-proxy у Windows-версії.",
+  "releaseNotes": "• 👑 РЕЛІЗ 3.8.3: VELVET ROYALE 18+, ГОЛОСОВИЙ/ШІ-ПОШУК ТА АКТОРИ:\n• 👑 ПРИВАТНА VIP-КІМНАТА VELVET ROYALE 18+: повнометражні картини (40+ хв), 18+ анімація/хентай, новинки, пошук по базі, прямі потоки та торенти з Cloudflare + Telegram-ботом для ключів.\n• 🎙️ ГОЛОСОВИЙ ПОШУК І ШІ-ПОШУК ЗА ОПИСОМ: мікрофон (УКР/ENG/РУС) та підключення Gemini/Groq для пошуку фільму за сюжетом.\n• 🌟 АКТЕРИ ТА ТОЧНІ СХОЖІ КАРТИНИ: клікабельні картки акторів на головній і в картці фільму з фільмографією + точний підбір схожих картин за жанром.\n• 🌐 ОПТИМІЗАЦІЯ МОВ: залишено 3 мови інтерфейсу та озвучок (Українська, English, Русский).",
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {

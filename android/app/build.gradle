@@ -1,6 +1,6 @@
 apply plugin: 'com.android.application'
 
-def pkgVersionName = "3.8.2"
+def pkgVersionName = "3.8.3"
 try {
     def pkgFile = file('../../package.json')
     if (pkgFile.exists()) {
@@ -18,7 +18,7 @@ android {
         applicationId "net.cinemavault.pro"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 31
+        versionCode 32
         versionName pkgVersionName
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
