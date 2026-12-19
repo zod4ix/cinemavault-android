@@ -1668,12 +1668,18 @@ if (!gotTheLock) {
     setupNetworkInterceptors();
     setupIpcHandlers();
     try {
+      const allowedPermissions = new Set([
+        'media',
+        'audioCapture',
+        'fullscreen',
+        'clipboard-read',
+        'clipboard-sanitized-write',
+      ]);
       session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-        if (permission === 'media' || permission === 'audioCapture' || permission === 'fullscreen') {
-          callback(true);
-        } else {
-          callback(false);
-        }
+        callback(allowedPermissions.has(permission));
+      });
+      session.defaultSession.setPermissionCheckHandler((_webContents, permission) => {
+        return allowedPermissions.has(permission);
       });
     } catch {}
     await startLocalStaticServer();

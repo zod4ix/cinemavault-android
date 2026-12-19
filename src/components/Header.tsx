@@ -154,6 +154,10 @@ export const Header: React.FC<HeaderProps> = ({
       try {
         mediaStreamRef.current?.getTracks()?.forEach((tr) => tr.stop());
       } catch {}
+      try {
+        delete (window as any).__cinemaOnNativeVoiceResult;
+        delete (window as any).__cinemaOnNativeVoiceError;
+      } catch {}
     };
   }, []);
 
@@ -177,6 +181,35 @@ export const Header: React.FC<HeaderProps> = ({
     lastCommitted.current = clean;
     onSearchChange(clean);
     onSearchSubmit(clean);
+  };
+
+  const getAndroidBridge = () => (window as any).AndroidCinemaBridge;
+
+  const tryNativeAndroidVoice = (targetLang: 'uk-UA' | 'en-US' | 'ru-RU'): boolean => {
+    const bridge = getAndroidBridge();
+    if (!bridge?.startNativeVoiceRecognition) return false;
+    try {
+      (window as any).__cinemaOnNativeVoiceResult = (spoken: string) => {
+        setIsListening(false);
+        setIsTranscribingVoice(false);
+        setVoiceError('');
+        if (spoken) applyRecognizedVoiceText(spoken);
+      };
+      (window as any).__cinemaOnNativeVoiceError = (reason: string) => {
+        setIsListening(false);
+        setIsTranscribingVoice(false);
+        if (reason !== 'cancelled') {
+          setVoiceError('Не вдалося розпізнати голос через системний мікрофон. Спробуйте ще раз.');
+        }
+      };
+      const launched = Boolean(bridge.startNativeVoiceRecognition(targetLang));
+      if (launched) {
+        setVoiceError('');
+        setIsListening(true);
+        return true;
+      }
+    } catch {}
+    return false;
   };
 
   const startVoiceCapture = async (overrideLang?: 'uk-UA' | 'en-US' | 'ru-RU') => {
@@ -218,6 +251,9 @@ export const Header: React.FC<HeaderProps> = ({
         };
         rec.onerror = (ev: any) => {
           setIsListening(false);
+          if (ev?.error !== 'aborted' && tryNativeAndroidVoice(targetLang)) {
+            return;
+          }
           if (ev?.error === 'not-allowed') {
             setVoiceError('Дозвольте доступ до мікрофона в налаштуваннях пристрою.');
           } else if (ev?.error !== 'aborted') {
@@ -234,21 +270,39 @@ export const Header: React.FC<HeaderProps> = ({
         rec.start();
         return;
       } catch {
-        // fall through to MediaRecorder
+        // fall through to MediaRecorder / native voice
       }
     }
 
-    // MediaRecorder -> AI audio transcription (or fallback Web Speech if no AI key)
+    // MediaRecorder -> AI audio transcription (or fallback Web Speech / native Android voice)
     if (hasConfiguredAiKey() && navigator.mediaDevices?.getUserMedia) {
+      let stream: MediaStream | null = null;
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch (permErr: any) {
+        if (tryNativeAndroidVoice(targetLang)) return;
+        const msg =
+          permErr?.name === 'NotFoundError'
+            ? 'Мікрофон не знайдено на пристрої.'
+            : 'Немає доступу до мікрофона. Надайте дозвіл у системі.';
+        setVoiceError(msg);
+        return;
+      }
+
+      try {
         mediaStreamRef.current = stream;
-        const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-          ? 'audio/webm;codecs=opus'
-          : MediaRecorder.isTypeSupported('audio/mp4')
-            ? 'audio/mp4'
-            : '';
-        const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+        const mime =
+          typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+            ? 'audio/webm;codecs=opus'
+            : typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('audio/mp4')
+              ? 'audio/mp4'
+              : '';
+        let recorder: MediaRecorder;
+        try {
+          recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+        } catch {
+          recorder = new MediaRecorder(stream);
+        }
         mediaRecorderRef.current = recorder;
         audioChunksRef.current = [];
 
@@ -260,7 +314,7 @@ export const Header: React.FC<HeaderProps> = ({
 
         recorder.onstop = async () => {
           setIsListening(false);
-          stream.getTracks().forEach((tr) => tr.stop());
+          stream?.getTracks().forEach((tr) => tr.stop());
           mediaStreamRef.current = null;
           const blob = new Blob(audioChunksRef.current, {
             type: recorder.mimeType || 'audio/webm',
@@ -285,9 +339,17 @@ export const Header: React.FC<HeaderProps> = ({
         setIsListening(true);
         return;
       } catch {
-        setVoiceError('Немає доступу до мікрофона. Надайте дозвіл у системі.');
-        return;
+        try {
+          stream?.getTracks().forEach((tr) => tr.stop());
+        } catch {}
+        mediaStreamRef.current = null;
+        if (tryNativeAndroidVoice(targetLang)) return;
       }
+    }
+
+    // Native Android voice recognition fallback (works without WebView getUserMedia or WebSpeech)
+    if (tryNativeAndroidVoice(targetLang)) {
+      return;
     }
 
     // Final fallback: Web Speech even if earlier check wasn't taken
@@ -653,6 +715,15 @@ export const Header: React.FC<HeaderProps> = ({
                       {vl.label}
                     </button>
                   ))}
+                  {voiceError && getAndroidBridge()?.openAppPermissionSettings && (
+                    <button
+                      type="button"
+                      onClick={() => getAndroidBridge()?.openAppPermissionSettings?.()}
+                      className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 hover:bg-amber-500/30"
+                    >
+                      Дозволи
+                    </button>
+                  )}
                   {voiceError && (
                     <button
                       type="button"
@@ -906,6 +977,24 @@ export const Header: React.FC<HeaderProps> = ({
                     {code.slice(0, 2).toUpperCase()}
                   </button>
                 ))}
+                {voiceError && getAndroidBridge()?.openAppPermissionSettings && (
+                  <button
+                    type="button"
+                    onClick={() => getAndroidBridge()?.openAppPermissionSettings?.()}
+                    className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                  >
+                    Дозволи
+                  </button>
+                )}
+                {voiceError && (
+                  <button
+                    type="button"
+                    onClick={() => setVoiceError('')}
+                    className="p-0.5 text-slate-400 hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
               </div>
             </div>
           )}

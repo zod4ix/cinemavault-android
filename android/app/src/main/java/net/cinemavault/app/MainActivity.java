@@ -14,6 +14,7 @@ import android.os.Environment;
 import android.os.Message;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.speech.RecognizerIntent;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -53,6 +54,7 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
@@ -120,6 +122,9 @@ public class MainActivity extends BridgeActivity {
     private BridgeWebChromeClient.CustomViewCallback customViewCallback = null;
     private boolean isPlayerLandscape = false;
     private int orientationBeforeFullscreen = Configuration.ORIENTATION_UNDEFINED;
+    private static final int REQ_RECORD_AUDIO_WEBVIEW = 4102;
+    private static final int REQ_SPEECH_RECOGNIZER = 4103;
+    private PermissionRequest pendingWebAudioRequest = null;
 
     // Universal Mouse, Air Mouse & Projector Remote Pointer Tracking (in Window coordinates!)
     private float lastPointerWinX = -1f;
@@ -335,9 +340,18 @@ public class MainActivity extends BridgeActivity {
                         }
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
                             checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                            requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, 4102);
+                            if (pendingWebAudioRequest != null && pendingWebAudioRequest != request) {
+                                try {
+                                    pendingWebAudioRequest.deny();
+                                } catch (Exception ignored) {}
+                            }
+                            pendingWebAudioRequest = request;
+                            requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, REQ_RECORD_AUDIO_WEBVIEW);
+                            return;
                         }
-                        request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                        try {
+                            request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                        } catch (Exception ignored) {}
                     });
                 }
             });
@@ -476,6 +490,66 @@ public class MainActivity extends BridgeActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleDeepLinkIntent(intent);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_RECORD_AUDIO_WEBVIEW) {
+            final PermissionRequest req = pendingWebAudioRequest;
+            pendingWebAudioRequest = null;
+            final boolean granted = grantResults != null
+                && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            if (req != null) {
+                runOnUiThread(() -> {
+                    try {
+                        if (granted) {
+                            req.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                        } else {
+                            req.deny();
+                        }
+                    } catch (Exception ignored) {}
+                });
+            }
+            if (this.bridge != null && this.bridge.getWebView() != null) {
+                final WebView webView = this.bridge.getWebView();
+                webView.post(() -> webView.evaluateJavascript(
+                    "if(typeof window.__cinemaOnMicPermissionResult==='function'){window.__cinemaOnMicPermissionResult(" + (granted ? "true" : "false") + ");}",
+                    null
+                ));
+            }
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_SPEECH_RECOGNIZER) {
+            String spoken = null;
+            if (resultCode == RESULT_OK && data != null) {
+                ArrayList<String> matches = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+                if (matches != null && !matches.isEmpty()) {
+                    spoken = matches.get(0);
+                }
+            }
+            if (this.bridge != null && this.bridge.getWebView() != null) {
+                final WebView webView = this.bridge.getWebView();
+                if (spoken != null && !spoken.trim().isEmpty()) {
+                    final String quoted = org.json.JSONObject.quote(spoken.trim());
+                    webView.post(() -> webView.evaluateJavascript(
+                        "if(typeof window.__cinemaOnNativeVoiceResult==='function'){window.__cinemaOnNativeVoiceResult(" + quoted + ");}",
+                        null
+                    ));
+                } else {
+                    final String reason = resultCode == RESULT_CANCELED ? "cancelled" : "no-match";
+                    webView.post(() -> webView.evaluateJavascript(
+                        "if(typeof window.__cinemaOnNativeVoiceError==='function'){window.__cinemaOnNativeVoiceError('" + reason + "');}",
+                        null
+                    ));
+                }
+            }
+        }
     }
 
     private void handleDeepLinkIntent(Intent intent) {
@@ -1948,6 +2022,51 @@ public class MainActivity extends BridgeActivity {
                         "https://github.com/zod4ix/cinemavault-android/releases/download/v" + ver + "/CinemaVault-PRO-v" + ver + ".apk"
                     );
                 }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean hasRecordAudioPermission() {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+            return checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+        }
+
+        @JavascriptInterface
+        public boolean startNativeVoiceRecognition(String langTag) {
+            final String cleanLang = (langTag != null && !langTag.trim().isEmpty()) ? langTag.trim() : "uk-UA";
+            final Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, cleanLang);
+            intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, cleanLang);
+            intent.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3);
+            intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Скажіть назву або сюжет фільму...");
+            if (intent.resolveActivity(getPackageManager()) == null) {
+                return false;
+            }
+            runOnUiThread(() -> {
+                try {
+                    startActivityForResult(intent, REQ_SPEECH_RECOGNIZER);
+                } catch (Exception e) {
+                    if (bridge != null && bridge.getWebView() != null) {
+                        bridge.getWebView().evaluateJavascript(
+                            "if(typeof window.__cinemaOnNativeVoiceError==='function'){window.__cinemaOnNativeVoiceError('unavailable');}",
+                            null
+                        );
+                    }
+                }
+            });
+            return true;
+        }
+
+        @JavascriptInterface
+        public void openAppPermissionSettings() {
+            runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                    intent.setData(Uri.fromParts("package", getPackageName(), null));
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                } catch (Exception ignored) {}
             });
         }
     }
