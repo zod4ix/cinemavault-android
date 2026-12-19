@@ -45,6 +45,7 @@ import { rememberWorkingServer } from '../services/rezka';
 import { storageService, VideoQualityPref } from '../services/storage';
 import { authSyncService } from '../services/authSync';
 import { torrentService, matchesTorrentFilter } from '../services/torrent';
+import { searchVelvetTorrents } from '../services/velvetService';
 import {
   extractDirectStreamFromEmbedUrl,
   extractDirectStreamByImdb,
@@ -262,9 +263,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     osdTimerRef.current = setTimeout(() => setOsdMessage(null), 1750);
   }, []);
 
-  // Background ensure IDs + UA dubbing lookup for current season (only auto-switch when app language is Ukrainian)
+  const isVipRoom = Boolean(media.isVelvetVip);
+
+  // Background ensure IDs + UA dubbing lookup for current season (skipped in VIP 18+ room!)
   const [serversVersion, setServersVersion] = useState<number>(0);
   useEffect(() => {
+    if (isVipRoom) return;
     let active = true;
     ensureIds(media)
       .then(() => {
@@ -291,12 +295,15 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => {
       active = false;
     };
-  }, [media, activeSeason, activeEpisode, language, showOsd]);
+  }, [isVipRoom, media, activeSeason, activeEpisode, language, showOsd]);
 
-  // Live search torrents for this movie or episode (prioritized by active app language)
+  // Live search torrents for this movie or episode
   useEffect(() => {
     let active = true;
-    torrentService.searchTorrents(media, activeSeason, activeEpisode, language).then((torrents) => {
+    const req = isVipRoom
+      ? searchVelvetTorrents(media.originalTitle || media.title)
+      : torrentService.searchTorrents(media, activeSeason, activeEpisode, language);
+    req.then((torrents) => {
       if (active && torrents.length > 0) {
         setTorrentStreams(torrents);
       }
@@ -304,42 +311,49 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     return () => {
       active = false;
     };
-  }, [media, activeSeason, activeEpisode, language]);
+  }, [isVipRoom, media, activeSeason, activeEpisode, language]);
 
   const lastUafixServerRef = useRef<StreamServer | null>(null);
 
-  // Dynamically build all servers for current movie or season/episode sorted by active app language
+  // Dynamically build all servers for current movie or season/episode (VIP room uses ONLY VIP servers!)
   const availableServers = useMemo(() => {
-    const list = buildServers(media, activeSeason, activeEpisode, language);
     const map = new Map<string, StreamServer>();
-    list.forEach((s) => {
-      if (s.id === 'ua-uafix') lastUafixServerRef.current = s;
-      map.set(s.id, s);
-    });
 
-    if (!map.has('ua-uafix') && lastUafixServerRef.current) {
-      map.set('ua-uafix', {
-        ...lastUafixServerRef.current,
-        url: appendSeasonEpisodeToEmbedUrl(
-          lastUafixServerRef.current.url,
-          activeSeason,
-          activeEpisode,
-          isSeries
-        ),
+    if (isVipRoom) {
+      if (initialServers && initialServers.length > 0) {
+        initialServers.forEach((s) => map.set(s.id, s));
+      }
+    } else {
+      const list = buildServers(media, activeSeason, activeEpisode, language);
+      list.forEach((s) => {
+        if (s.id === 'ua-uafix') lastUafixServerRef.current = s;
+        map.set(s.id, s);
       });
-    }
 
-    if (initialServers && initialServers.length > 0) {
-      initialServers.forEach((s) => {
-        if (
-          !map.has(s.id) &&
-          s.id !== 'rezka-ag' &&
-          s.id !== 'ua-kino-rezka' &&
-          !String(s.url || '').includes('loadbox.ws')
-        ) {
-          map.set(s.id, s);
-        }
-      });
+      if (!map.has('ua-uafix') && lastUafixServerRef.current) {
+        map.set('ua-uafix', {
+          ...lastUafixServerRef.current,
+          url: appendSeasonEpisodeToEmbedUrl(
+            lastUafixServerRef.current.url,
+            activeSeason,
+            activeEpisode,
+            isSeries
+          ),
+        });
+      }
+
+      if (initialServers && initialServers.length > 0) {
+        initialServers.forEach((s) => {
+          if (
+            !map.has(s.id) &&
+            s.id !== 'rezka-ag' &&
+            s.id !== 'ua-kino-rezka' &&
+            !String(s.url || '').includes('loadbox.ws')
+          ) {
+            map.set(s.id, s);
+          }
+        });
+      }
     }
 
     if (initialMagnet) {
@@ -383,7 +397,13 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const getInitialServerId = () => {
     if (initialMode === 'torrent' || initialMagnet) return 'initial-torrent';
-    if (initialMode === 'native') return 'custom-stream';
+    if (isVipRoom && initialServers && initialServers.length > 0) {
+      return initialServers[0].id;
+    }
+    if (initialMode === 'native') {
+      const nativeSrv = availableServers.find((s) => s.mode === 'native');
+      if (nativeSrv) return nativeSrv.id;
+    }
     if (initialMode === 'trailer') {
       const tr = availableServers.find((s) => s.mode === 'trailer');
       if (tr) return tr.id;
@@ -510,18 +530,18 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const switchToNextWorkingServer = useCallback(
     (customReason?: string, isManual: boolean = false) => {
-      const embedServers = availableServers.filter((s) => s.mode === 'embed');
-      if (embedServers.length <= 1) return;
+      const candidates = availableServers.filter((s) => s.mode === 'embed' || s.mode === 'native');
+      if (candidates.length <= 1) return;
       const currentId = activeServer?.id;
       if (currentId && !isManual) {
         autoFailoverTriedRef.current.add(currentId);
       }
-      const currentIndex = embedServers.findIndex((s) => s.id === currentId);
+      const currentIndex = candidates.findIndex((s) => s.id === currentId);
       const healthSnapshot = serverHealthMapRef.current;
       let picked: StreamServer | undefined;
 
-      for (let step = 1; step < embedServers.length; step++) {
-        const cand = embedServers[(Math.max(0, currentIndex) + step) % embedServers.length];
+      for (let step = 1; step < candidates.length; step++) {
+        const cand = candidates[(Math.max(0, currentIndex) + step) % candidates.length];
         if (
           !failedServerIdsRef.current.has(cand.id) &&
           healthSnapshot[cand.id] !== 'dead' &&
@@ -532,11 +552,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         }
       }
       if (!picked && isManual) {
-        picked = embedServers[(Math.max(0, currentIndex) + 1) % embedServers.length];
+        picked = candidates[(Math.max(0, currentIndex) + 1) % candidates.length];
       }
       if (!picked && !isManual) {
-        for (let step = 1; step < embedServers.length; step++) {
-          const cand = embedServers[(Math.max(0, currentIndex) + step) % embedServers.length];
+        for (let step = 1; step < candidates.length; step++) {
+          const cand = candidates[(Math.max(0, currentIndex) + step) % candidates.length];
           if (!autoFailoverTriedRef.current.has(cand.id)) {
             picked = cand;
             break;
@@ -907,7 +927,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const activeStreamUrl = isNativeVideoMode && activeServer
     ? isDirectHlsActive
       ? extractedDirect?.hlsUrl || ''
-      : customStreamUrl.trim() || selectedQuality.url || activeServer.url || ''
+      : customStreamUrl.trim() || activeServer.url || selectedQuality.url || ''
     : '';
   const [hlsLevels, setHlsLevels] = useState<Array<{ index: number; height: number; bitrate: number }>>([]);
 
@@ -1040,13 +1060,20 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const subText =
         subtitle || (isSeries ? `Сезон ${activeSeason} • Серія ${activeEpisode}` : `${media.year || ''}`);
 
+      const nativeReferer =
+        isVipRoom && streamToPlay.includes('eporner.com')
+          ? 'https://www.eporner.com/'
+          : isVipRoom && streamToPlay.includes('rdtcdn.com')
+            ? 'https://embed.redtube.com/'
+            : activeServer.url || '';
+
       if (window.AndroidCinemaBridge?.playNativeStreamWithOptions) {
         window.AndroidCinemaBridge.playNativeStreamWithOptions(
           streamToPlay,
           title,
           subText,
           initialTime,
-          activeServer.url || '',
+          nativeReferer,
           JSON.stringify(audioNames),
           prefIdx,
           subsJson,
@@ -1061,7 +1088,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           title,
           subText,
           initialTime,
-          activeServer.url || '',
+          nativeReferer,
           JSON.stringify(audioNames),
           prefIdx,
           subsJson,
@@ -1314,8 +1341,33 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     } else {
       video.src = streamToPlay;
       setIframeLoading(false);
+      let mp4Started = false;
+      const onMp4Playing = () => {
+        mp4Started = true;
+        setIframeLoading(false);
+      };
+      const onMp4Error = () => {
+        if (isCleanedUp) return;
+        failedServerIdsRef.current.add(activeServer.id);
+        switchToNextWorkingServerRef.current('⚡ Автоперехід на стабільний потік...', false);
+      };
+      video.addEventListener('playing', onMp4Playing);
+      video.addEventListener('error', onMp4Error);
+      const mp4Watchdog = setTimeout(() => {
+        if (!isCleanedUp && !mp4Started && video.readyState < 2) {
+          switchToNextWorkingServerRef.current('⚡ Потік довго не відповідає — перемикання...', false);
+        }
+      }, 6500);
+
       if (initialTime > 0) video.currentTime = initialTime;
       video.play().catch(() => setIsPlaying(false));
+
+      return () => {
+        isCleanedUp = true;
+        clearTimeout(mp4Watchdog);
+        video.removeEventListener('playing', onMp4Playing);
+        video.removeEventListener('error', onMp4Error);
+      };
     }
 
     return () => {

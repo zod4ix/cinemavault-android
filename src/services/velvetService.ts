@@ -45,8 +45,8 @@ export type VelvetGenreId =
   | '4k';
 
 export const VELVET_GENRES: Array<{ id: VelvetGenreId; label: string; icon: string }> = [
-  { id: 'all', label: 'Топ популярні', icon: '🔥' },
   { id: 'novelties', label: 'Новинки', icon: '🆕' },
+  { id: 'all', label: 'Топ популярні', icon: '🔥' },
   { id: 'feature', label: 'Повні картини', icon: '🎬' },
   { id: 'hentai', label: 'Мультики / Хентай 18+', icon: '⛩️' },
   { id: 'animation3d', label: '3D Анімація 18+', icon: '✨' },
@@ -359,12 +359,12 @@ export async function checkVipPaymentRequestStatus(
 // ─────────────────────── DIRECT FULL-LENGTH 18+ SOURCES & CATALOG ───────────────────────
 
 const GENRE_QUERIES: Record<VelvetGenreId, string> = {
-  all: 'full movie feature',
-  novelties: 'full movie 2025 2026',
-  feature: 'full movie feature film',
-  hentai: 'hentai uncensored anime',
-  animation3d: '3d animation hentai full',
-  romance: 'romantic erotic full movie',
+  all: 'full movie',
+  novelties: 'full movie',
+  feature: 'full movie feature',
+  hentai: 'hentai uncensored',
+  animation3d: '3d hentai',
+  romance: 'erotic full movie',
   classic: 'classic retro full movie',
   '4k': '4k full movie',
 };
@@ -417,16 +417,57 @@ function mapEpornerEntry(v: any, forceAnim = false): MediaItem {
   };
 }
 
+async function fetchArchiveAdultMovies(query: string, page: number, genre: VelvetGenreId): Promise<MediaItem[]> {
+  if (genre === 'hentai' || genre === 'animation3d') return [];
+  if (!query && genre !== 'classic' && genre !== 'feature' && genre !== 'all') return [];
+  try {
+    const qBase = query
+      ? `(collection:adult_movies OR subject:"erotic film" OR subject:"adult film") AND mediatype:movies AND title:(${query.replace(/[^\w\sа-яіїєґ]/gi, ' ')})`
+      : `(collection:adult_movies OR subject:"erotic film" OR subject:"adult film") AND mediatype:movies`;
+    const url = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(
+      qBase
+    )}&fl[]=identifier,title,year,downloads&sort[]=downloads+desc&rows=12&page=${page}&output=json`;
+    const data = await httpGetJson(url, 4500);
+    const docs: any[] = Array.isArray(data?.response?.docs) ? data.response.docs : [];
+    return docs
+      .filter((d) => d?.identifier && d?.title)
+      .map((d): MediaItem => {
+        const title = String(d.title).trim();
+        const year = d.year ? parseInt(String(d.year), 10) : 1985;
+        return {
+          id: `vip-arch-${d.identifier}`,
+          title,
+          originalTitle: title,
+          overview: `Класична повнометражна картина (${year}) з прямим високошвидкісним MP4-потоком без реклами.`,
+          posterPath: `https://archive.org/services/img/${encodeURIComponent(d.identifier)}`,
+          backdropPath: `https://archive.org/services/img/${encodeURIComponent(d.identifier)}`,
+          releaseDate: `${year}-01-01`,
+          year,
+          rating: 8.2,
+          voteCount: Number(d.downloads || 12000),
+          mediaType: 'movie',
+          genres: ['Повний фільм 18+', 'Класика'],
+          duration: 78,
+          quality: '1080p Ultra',
+          externalUrl: `https://archive.org/embed/${encodeURIComponent(d.identifier)}`,
+          isVelvetVip: true,
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
 export async function fetchVelvetCatalog(options: {
   genre?: VelvetGenreId;
   query?: string;
   page?: number;
   sortBy?: 'popularity' | 'rating' | 'year';
 }): Promise<MediaItem[]> {
-  const genre = options.genre || 'all';
+  const genre = options.genre || 'novelties';
   const query = (options.query || '').trim();
   const page = Math.max(1, options.page || 1);
-  const sortBy = options.sortBy || 'popularity';
+  const sortBy = options.sortBy || (genre === 'novelties' ? 'year' : 'popularity');
 
   const cacheKey = `${genre}:${query}:${page}:${sortBy}`;
   const hit = velvetCache.get(cacheKey);
@@ -437,7 +478,7 @@ export async function fetchVelvetCatalog(options: {
   const isAnim = genre === 'hentai' || genre === 'animation3d';
   const minLengthSec = isAnim ? 600 : 2400; // Full-length ONLY (>=40 min feature films, >=10 min adult animation/hentai)
 
-  // Fetch Cloudflare Worker Edge Catalog AND direct client Eporner v2 API in parallel for maximum stability & speed
+  // Fetch Cloudflare Worker Edge Catalog (RedTube + Eporner), direct client Eporner v2 API, and Archive.org in parallel
   const workerEndpoint = query
     ? `${getVelvetWorkerUrl()}/api/vip/search?q=${encodeURIComponent(query)}&genre=${genre}&page=${page}`
     : `${getVelvetWorkerUrl()}/api/vip/catalog?genre=${genre}&page=${page}&order=${sortBy}`;
@@ -459,7 +500,7 @@ export async function fetchVelvetCatalog(options: {
     effectiveQuery
   )}&per_page=40&page=${page}&thumbsize=big&order=${apiOrder}&gay=0&lq=0&format=json`;
 
-  const [workerItems, epornerItems] = await Promise.all([
+  const [workerItems, epornerItems, archiveItems] = await Promise.all([
     httpGetJson(workerEndpoint, 4800)
       .then((workerData) =>
         workerData?.ok && Array.isArray(workerData.items)
@@ -484,11 +525,12 @@ export async function fetchVelvetCatalog(options: {
               .map((v) => mapEpornerEntry(v, isAnim));
       })
       .catch(() => [] as MediaItem[]),
+    fetchArchiveAdultMovies(query, page, genre),
   ]);
 
   const seen = new Set<string>();
   const merged: MediaItem[] = [];
-  for (const item of [...epornerItems, ...workerItems]) {
+  for (const item of [...epornerItems, ...workerItems, ...archiveItems]) {
     const key = String(item.title || '')
       .toLowerCase()
       .replace(/[^a-z0-9]/g, '')
@@ -504,124 +546,193 @@ export async function fetchVelvetCatalog(options: {
   return merged;
 }
 
+function epornerHashToBase36(hex32: string): string {
+  return [0, 1, 2, 3]
+    .map((i) => parseInt(hex32.slice(i * 8, i * 8 + 8), 16).toString(36))
+    .join('');
+}
+
+async function extractEpornerClientDirect(epId: string): Promise<Array<{ label: string; url: string; quality: string }>> {
+  const embedUrl = `https://www.eporner.com/embed/${encodeURIComponent(epId)}/`;
+  const out: Array<{ label: string; url: string; quality: string }> = [];
+  try {
+    let html = '';
+    let cookieHeader = '';
+
+    if (Capacitor.isNativePlatform()) {
+      const r = await CapacitorHttp.get({
+        url: embedUrl,
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/136.0.0.0 Mobile Safari/537.36',
+        },
+        connectTimeout: 5500,
+        readTimeout: 5500,
+      });
+      html = typeof r.data === 'string' ? r.data : '';
+      const rawCookie = r.headers?.['Set-Cookie'] || r.headers?.['set-cookie'] || '';
+      if (rawCookie) {
+        cookieHeader = String(rawCookie)
+          .split(',')
+          .map((c) => c.split(';')[0].trim())
+          .filter(Boolean)
+          .join('; ');
+      }
+    } else {
+      const r = await fetch(embedUrl, { credentials: 'include' });
+      if (r.ok) html = await r.text();
+    }
+
+    const hMatch = html.match(/hash\s*[:=]\s*['"]([a-f0-9]{32})['"]/i);
+    if (!hMatch) return out;
+
+    const b36 = epornerHashToBase36(hMatch[1]);
+    const xhrUrl = `https://www.eporner.com/xhr/video/${encodeURIComponent(
+      epId
+    )}?hash=${b36}&domain=www.eporner.com&fallback=false`;
+
+    let cfg: any = null;
+    if (Capacitor.isNativePlatform()) {
+      const headers: Record<string, string> = {
+        Referer: embedUrl,
+        'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/136.0.0.0 Mobile Safari/537.36',
+      };
+      if (cookieHeader) headers.Cookie = cookieHeader;
+      const xRes = await CapacitorHttp.get({
+        url: xhrUrl,
+        headers,
+        connectTimeout: 5500,
+        readTimeout: 5500,
+      });
+      cfg = typeof xRes.data === 'string' ? JSON.parse(xRes.data) : xRes.data;
+    } else {
+      const xRes = await fetch(xhrUrl, {
+        credentials: 'include',
+        headers: { Referer: embedUrl },
+      });
+      if (xRes.ok) cfg = await xRes.json();
+    }
+
+    const mp4Map = cfg?.sources?.mp4 || {};
+    for (const [qLabel, srcObj] of Object.entries<any>(mp4Map)) {
+      const src = srcObj?.src;
+      if (
+        src &&
+        typeof src === 'string' &&
+        src.startsWith('http') &&
+        !src.includes('/na.mp4')
+      ) {
+        const cleanQ = /2160|4k/i.test(qLabel)
+          ? '4K'
+          : /1080/i.test(qLabel)
+            ? '1080p'
+            : /720/i.test(qLabel)
+              ? '720p'
+              : /480/i.test(qLabel)
+                ? '480p'
+                : '720p';
+        out.push({
+          label: `👑 Direct MP4 ${qLabel} (Без реклами)`,
+          url: src,
+          quality: cleanQ,
+        });
+      }
+    }
+  } catch {
+    // fallback to embed
+  }
+  return out;
+}
+
+async function extractArchiveDirect(identifier: string): Promise<Array<{ label: string; url: string; quality: string }>> {
+  try {
+    const meta = await httpGetJson(`https://archive.org/metadata/${encodeURIComponent(identifier)}`, 5000);
+    const files: any[] = Array.isArray(meta?.files) ? meta.files : [];
+    const mp4Files = files
+      .filter((f) => f?.name && /\.mp4$/i.test(f.name) && Number(f.size || 0) > 20 * 1024 * 1024)
+      .sort((a, b) => Number(b.size || 0) - Number(a.size || 0));
+    return mp4Files.slice(0, 3).map((f) => ({
+      label: `👑 Archive Direct MP4 (${Math.round(Number(f.size || 0) / 1024 / 1024)} MB)`,
+      url: `https://archive.org/download/${encodeURIComponent(identifier)}/${encodeURIComponent(f.name)}`,
+      quality: '1080p',
+    }));
+  } catch {
+    return [];
+  }
+}
+
 /**
- * Resolves direct fast MP4/HLS streams + clean embed for any Velvet Royale movie.
+ * Resolves direct fast MP4 streams (bound to user's own IP!) + clean AdBlocked embed for any VIP movie.
  */
 export async function resolveVelvetSources(item: MediaItem): Promise<MediaSource[]> {
   const rawId = String(item.id);
   const isRedTube = rawId.startsWith('vip-rt-');
-  const cleanId = rawId.replace(/^vip-(ep|rt)-/, '');
-  const workerStreamId = isRedTube ? `rt-${cleanId}` : cleanId;
+  const isArchive = rawId.startsWith('vip-arch-');
+  const cleanId = rawId.replace(/^vip-(ep|rt|arch)-/, '');
+
   const embedUrl =
     item.externalUrl ||
     (isRedTube
       ? `https://embed.redtube.com/?id=${cleanId}`
-      : `https://www.eporner.com/embed/${cleanId}/`);
-  const directQualities: MediaSource['qualities'] = [];
+      : isArchive
+        ? `https://archive.org/embed/${encodeURIComponent(cleanId)}`
+        : `https://www.eporner.com/embed/${cleanId}/`);
 
-  // 1. Try Cloudflare Worker direct MP4/HLS stream extractor
-  try {
-    const res = await httpGetJson(
-      `${getVelvetWorkerUrl()}/api/vip/stream?id=${encodeURIComponent(workerStreamId)}`,
-      4500
-    );
-    if (res?.ok && Array.isArray(res.streams) && res.streams.length > 0) {
-      for (const s of res.streams) {
-        if (s?.url) {
-          directQualities.push({
-            label: (s.quality === '4K' ? '4K' : s.quality === '720p' ? '720p' : '1080p') as any,
-            url: s.url,
-          });
-        }
-      }
-    }
-  } catch {
-    // try client-side extraction on native / Electron
+  let directStreams: Array<{ label: string; url: string; quality: string }> = [];
+
+  if (isArchive) {
+    directStreams = await extractArchiveDirect(cleanId);
+  } else if (!isRedTube) {
+    // Eporner: extract directly on user's device/IP so MP4 URL returns 200 OK with zero ads!
+    directStreams = await extractEpornerClientDirect(cleanId);
   }
 
-  // 2. Native / Electron fallback direct MP4 extraction from embed page
-  if (directQualities.length === 0 && (Capacitor.isNativePlatform() || (window as any).AndroidCinemaBridge?.isDesktop)) {
-    try {
-      let html = '';
-      if (Capacitor.isNativePlatform()) {
-        const r = await CapacitorHttp.get({
-          url: embedUrl,
-          headers: { Referer: 'https://www.eporner.com/' },
-          connectTimeout: 4500,
-          readTimeout: 4500,
-        });
-        html = typeof r.data === 'string' ? r.data : '';
-      } else {
-        const r = await fetch(embedUrl);
-        if (r.ok) html = await r.text();
-      }
-      const mp4s = html.match(/https?:\/\/[^"'\\\s]+\.mp4[^"'\\\s]*/gi) || [];
-      for (const u of Array.from(new Set(mp4s)).slice(0, 3)) {
-        const clean = u.replace(/\\\//g, '/');
-        directQualities.push({
-          label: /1080/.test(clean) ? '1080p' : /720/.test(clean) ? '720p' : '480p',
-          url: clean,
-        });
-      }
-    } catch {
-      // keep embed fallback
-    }
-  }
+  const servers: MediaSource['servers'] = [];
+  const qualities: MediaSource['qualities'] = [];
 
-  const sources: MediaSource[] = [];
-
-  if (directQualities.length > 0) {
-    sources.push({
-      id: `velvet-direct-${cleanId}`,
-      provider: 'Velvet Direct CDN',
-      title: '👑 Velvet Direct HD/4K (Прямий потік)',
-      type: 'online',
-      audioTracks: [{ id: 'orig', name: 'Original Audio', language: 'en', isDefault: true }],
-      qualities: directQualities,
-      status: 'working',
-      servers: [
-        {
-          id: `velvet-direct-${cleanId}`,
-          name: '👑 Velvet Direct CDN (Прямий потік)',
-          badge: 'Direct 1080p/4K',
-          url: directQualities[0].url,
-          mode: 'native',
-          langs: ['EN'],
-        },
-        {
-          id: `velvet-embed-${cleanId}`,
-          name: '⚡ Velvet Fast Mirror (Embed)',
-          badge: 'CDN Mirror',
-          url: embedUrl,
-          mode: 'embed',
-          langs: ['EN'],
-        },
-      ],
+  for (let i = 0; i < directStreams.length; i++) {
+    const ds = directStreams[i];
+    qualities.push({ label: ds.quality as any, url: ds.url });
+    servers.push({
+      id: `velvet-direct-${cleanId}-${i}`,
+      name: ds.label,
+      badge: `${ds.quality} Direct`,
+      url: ds.url,
+      mode: 'native',
+      langs: ['EN'],
     });
   }
 
-  sources.push({
+  // Always include AdBlocked embed mirror as backup (or primary for RedTube)
+  servers.push({
     id: `velvet-embed-${cleanId}`,
-    provider: 'Velvet CDN Mirror',
-    title: '⚡ Velvet CDN Player (Стабільне дзеркало)',
-    type: 'embed',
-    embedUrl,
-    audioTracks: [{ id: 'orig', name: 'Original Audio', language: 'en', isDefault: true }],
-    qualities: [{ label: '1080p', url: embedUrl, isEmbed: true }],
-    status: 'working',
-    servers: [
-      {
-        id: `velvet-embed-${cleanId}`,
-        name: '⚡ Velvet CDN Player (Стабільне дзеркало)',
-        badge: 'HD/4K',
-        url: embedUrl,
-        mode: 'embed',
-        langs: ['EN'],
-      },
-    ],
+    name: isRedTube
+      ? '⚡ RedTube VIP Mirror (AdBlock)'
+      : '⚡ Velvet CDN Player (Резервне дзеркало)',
+    badge: 'HD/4K Mirror',
+    url: embedUrl,
+    mode: 'embed',
+    langs: ['EN'],
   });
 
-  return sources;
+  if (qualities.length === 0) {
+    qualities.push({ label: '1080p', url: embedUrl, isEmbed: true });
+  }
+
+  const primaryIsDirect = directStreams.length > 0;
+
+  return [
+    {
+      id: servers[0].id,
+      provider: primaryIsDirect ? 'Velvet Direct MP4' : 'Velvet CDN Mirror',
+      title: servers[0].name,
+      type: primaryIsDirect ? 'online' : 'embed',
+      embedUrl: primaryIsDirect ? undefined : embedUrl,
+      audioTracks: [{ id: 'orig', name: 'Original Audio', language: 'en', isDefault: true }],
+      qualities,
+      status: 'working',
+      servers,
+    },
+  ];
 }
 
 /**
@@ -637,18 +748,56 @@ export async function searchVelvetTorrents(titleQuery: string): Promise<TorrentI
     .join(' ');
   if (cleanTitle.length < 3) return [];
 
+  const fetchWithTimeout = async (url: string, init?: RequestInit, timeoutMs = 4500): Promise<Response | null> => {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      return await fetch(url, { ...(init || {}), ...(ctrl ? { signal: ctrl.signal } : {}) });
+    } catch {
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
+  const parseSizeToBytes = (sizeStr: string): number => {
+    const m = sizeStr.match(/([\d.]+)\s*(TiB|TB|GiB|GB|MiB|MB|KiB|KB)/i);
+    if (!m) return 0;
+    const num = parseFloat(m[1]);
+    if (!Number.isFinite(num)) return 0;
+    const unit = m[2].toUpperCase();
+    if (unit.startsWith('T')) return num * 1024 ** 4;
+    if (unit.startsWith('G')) return num * 1024 ** 3;
+    if (unit.startsWith('M')) return num * 1024 ** 2;
+    return num * 1024;
+  };
+
+  const decodeXml = (s: string) =>
+    s
+      .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .trim();
+
   const tasks: Promise<TorrentItem[]>[] = [];
 
-  // 1. Knaben stable multi-tracker XXX/Hentai full-movie search (>= 1.0 GB filter!)
+  // 1. Knaben stable multi-tracker XXX/Hentai full-movie search (>= 950 MB filter)
   tasks.push(
     (async () => {
       try {
-        const res = await fetch('https://api.knaben.org/v1', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query: cleanTitle, size: 20, order_by: 'seeders' }),
-        });
-        if (!res.ok) return [];
+        const res = await fetchWithTimeout(
+          'https://api.knaben.org/v1',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query: cleanTitle, size: 20, order_by: 'seeders' }),
+          },
+          4500
+        );
+        if (!res || !res.ok) return [];
         const json = await res.json();
         const hits: any[] = Array.isArray(json?.hits) ? json.hits : [];
         return hits
@@ -677,7 +826,7 @@ export async function searchVelvetTorrents(titleQuery: string): Promise<TorrentI
     })()
   );
 
-  // 2. Apibay XXX category (cat=500) filtered >= 1.0 GB
+  // 2. Apibay XXX category (cat=500) filtered >= 950 MB
   tasks.push(
     (async () => {
       try {
@@ -715,6 +864,74 @@ export async function searchVelvetTorrents(titleQuery: string): Promise<TorrentI
     })()
   );
 
+  // 3. Sukebei Nyaa RSS (full-length adult films & uncensored hentai >= 950 MB)
+  tasks.push(
+    (async () => {
+      try {
+        const rssUrl = `https://sukebei.nyaa.si/?page=rss&q=${encodeURIComponent(cleanTitle)}&c=0_0&s=seeders&o=desc`;
+        let xml = '';
+        if (Capacitor.isNativePlatform()) {
+          const r = await CapacitorHttp.get({
+            url: rssUrl,
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/136.0.0.0 Mobile Safari/537.36',
+            },
+            connectTimeout: 4500,
+            readTimeout: 4500,
+          });
+          xml = typeof r.data === 'string' ? r.data : '';
+        } else {
+          const r = await fetchWithTimeout(rssUrl, undefined, 4500);
+          if (r && r.ok) xml = await r.text();
+        }
+        if (!xml || !xml.includes('<item>')) return [];
+
+        const itemMatches = xml.match(/<item>[\s\S]*?<\/item>/g) || [];
+        const out: TorrentItem[] = [];
+        for (const block of itemMatches.slice(0, 20)) {
+          const getTag = (tag: string) => {
+            const m = block.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'i'));
+            return m ? decodeXml(m[1]) : '';
+          };
+          const title = getTag('title');
+          const infoHash = getTag('nyaa:infoHash');
+          const sizeStr = getTag('nyaa:size');
+          const seeds = parseInt(getTag('nyaa:seeders') || '0', 10);
+          const peers = parseInt(getTag('nyaa:leechers') || '0', 10);
+          const pubDate = getTag('pubDate');
+          if (!title || !infoHash || !Number.isFinite(seeds) || seeds < 1) continue;
+          if (/\b(sample|clip|trailer|pack|imageset|photoset|cg|doujin)\b/i.test(title)) continue;
+          const bytes = parseSizeToBytes(sizeStr);
+          if (bytes < 950 * 1024 * 1024) continue;
+
+          out.push({
+            id: `vnyaa-${infoHash.slice(0, 14)}`,
+            title,
+            tracker: 'Sukebei VIP',
+            size: sizeStr || `${(bytes / 1024 ** 3).toFixed(2)} GB`,
+            seeds,
+            peers: Number.isFinite(peers) ? peers : 0,
+            magnet: magnetFor(infoHash, title),
+            quality: /2160|4k/i.test(title) ? '4K' : /1080/i.test(title) ? '1080p' : '720p',
+            audio: '🌐 Original / Sub',
+            dateAdded: pubDate ? pubDate.slice(0, 16) : '',
+          });
+        }
+        return out;
+      } catch {
+        return [];
+      }
+    })()
+  );
+
   const list = (await Promise.all(tasks)).flat();
-  return list.sort((a, b) => b.seeds - a.seeds).slice(0, 20);
+  const seen = new Set<string>();
+  const deduped: TorrentItem[] = [];
+  for (const t of list.sort((a, b) => b.seeds - a.seeds)) {
+    const k = t.magnet.match(/btih:([a-f0-9]+)/i)?.[1]?.toLowerCase() || t.title.toLowerCase().slice(0, 40);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    deduped.push(t);
+  }
+  return deduped.slice(0, 20);
 }

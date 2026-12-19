@@ -43,8 +43,8 @@ export const VelvetRoomHub: React.FC<VelvetRoomHubProps> = ({
   onSessionCleared,
   onPlayMedia,
 }) => {
-  const [genre, setGenre] = useState<VelvetGenreId>('all');
-  const [sortBy, setSortBy] = useState<'popularity' | 'rating' | 'year'>('popularity');
+  const [genre, setGenre] = useState<VelvetGenreId>('novelties');
+  const [sortBy, setSortBy] = useState<'popularity' | 'rating' | 'year'>('year');
   const [searchInput, setSearchInput] = useState<string>('');
   const [activeSearch, setActiveSearch] = useState<string>('');
   const [items, setItems] = useState<MediaItem[]>([]);
@@ -104,12 +104,19 @@ export const VelvetRoomHub: React.FC<VelvetRoomHubProps> = ({
     }
   };
 
+  const [resolvingPlayId, setResolvingPlayId] = useState<string | number | null>(null);
+
   const handleQuickPlay = async (item: MediaItem) => {
-    const srcs = await resolveVelvetSources(item);
-    if (srcs[0]) {
-      onPlayMedia(item, srcs[0]);
-    } else {
-      handleOpenDetails(item);
+    setResolvingPlayId(item.id);
+    try {
+      const srcs = await resolveVelvetSources(item);
+      if (srcs[0]) {
+        onPlayMedia({ ...item, isVelvetVip: true }, srcs[0]);
+      } else {
+        handleOpenDetails(item);
+      }
+    } finally {
+      setResolvingPlayId(null);
     }
   };
 
@@ -231,11 +238,16 @@ export const VelvetRoomHub: React.FC<VelvetRoomHubProps> = ({
                 <div className="flex flex-wrap items-center gap-2.5 pt-2">
                   <button
                     type="button"
+                    disabled={resolvingPlayId === heroItem.id}
                     onClick={() => handleQuickPlay(heroItem)}
                     className="px-6 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 font-black text-xs sm:text-sm flex items-center gap-2 shadow-lg shadow-amber-500/25 tv-btn-focus focus:outline-none"
                   >
-                    <Play className="w-4 h-4 fill-slate-950" />
-                    <span>Дивитися зараз</span>
+                    {resolvingPlayId === heroItem.id ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Play className="w-4 h-4 fill-slate-950" />
+                    )}
+                    <span>{resolvingPlayId === heroItem.id ? 'Запуск потоку...' : 'Дивитися зараз'}</span>
                   </button>
                   <button
                     type="button"
@@ -349,6 +361,22 @@ export const VelvetRoomHub: React.FC<VelvetRoomHubProps> = ({
                     <div className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-black/80 border border-amber-400/40 text-[10px] font-black text-amber-300">
                       {item.quality}
                     </div>
+                    <button
+                      type="button"
+                      aria-label={`Дивитися зараз: ${item.title}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleQuickPlay(item);
+                      }}
+                      disabled={resolvingPlayId === item.id}
+                      className="absolute inset-0 m-auto w-12 h-12 rounded-full bg-gradient-to-br from-amber-500/95 to-rose-600/95 hover:from-amber-400 hover:to-rose-500 text-white shadow-xl shadow-black/60 border border-amber-200/40 flex items-center justify-center opacity-85 sm:opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all scale-95 group-hover:scale-105 cursor-pointer"
+                    >
+                      {resolvingPlayId === item.id ? (
+                        <Loader2 className="w-5 h-5 animate-spin" />
+                      ) : (
+                        <Play className="w-5 h-5 fill-white ml-0.5" />
+                      )}
+                    </button>
                     <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded-md bg-black/85 text-[10px] font-bold text-white flex items-center gap-1">
                       <Clock className="w-3 h-3 text-amber-400" />
                       <span>{item.duration} хв</span>
@@ -466,7 +494,7 @@ export const VelvetRoomHub: React.FC<VelvetRoomHubProps> = ({
                             type="button"
                             onClick={() => {
                               setSelectedItem(null);
-                              onPlayMedia(selectedItem, src);
+                              onPlayMedia({ ...selectedItem, isVelvetVip: true }, src);
                             }}
                             className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-400 hover:to-yellow-400 text-slate-950 font-black text-xs flex items-center gap-1.5 shrink-0 shadow"
                           >

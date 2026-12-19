@@ -890,6 +890,17 @@ function setupNetworkInterceptors() {
               if (k.toLowerCase() === 'origin') delete requestHeaders[k];
             }
           }
+        } else if (host.includes('eporner.com')) {
+          if (hasLocalOrEmptyReferer) {
+            requestHeaders['Referer'] = 'https://www.eporner.com/';
+          }
+          if (hasLocalOrigin) {
+            requestHeaders['Origin'] = 'https://www.eporner.com';
+          }
+        } else if (host.includes('redtube.com') || host.includes('rdtcdn.com')) {
+          if (hasLocalOrEmptyReferer) {
+            requestHeaders['Referer'] = 'https://embed.redtube.com/';
+          }
         } else if (host.includes('ashdi')) {
           if (hasLocalOrEmptyReferer) {
             requestHeaders['Referer'] = 'https://uakino.best/';

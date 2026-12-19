@@ -418,12 +418,12 @@ async function handleAdminPanel(request, url, env) {
 // ─────────────────────── DIRECT 18+ FULL-LENGTH CATALOG & STREAM EXTRACTOR ───────────────────────
 
 const GENRE_QUERIES = {
-  all: 'full movie feature',
-  feature: 'full movie feature film',
-  novelties: 'full movie 2025 2026',
-  romance: 'romantic erotic full movie',
-  hentai: 'hentai uncensored anime',
-  animation3d: '3d animation hentai full',
+  all: 'full movie',
+  feature: 'full movie feature',
+  novelties: 'full movie',
+  romance: 'erotic full movie',
+  hentai: 'hentai uncensored',
+  animation3d: '3d hentai',
   classic: 'classic retro full movie',
   '4k': '4k full movie',
 };
@@ -582,14 +582,71 @@ async function fetchRedTubeFullMovies({ query = '', genre = 'all', page = 1, ord
   }
 }
 
+async function fetchArchiveAdultMovies({ query = '', genre = 'novelties', page = 1 }) {
+  if (genre === 'hentai' || genre === 'animation3d') return [];
+  if (!query && genre !== 'classic' && genre !== 'feature' && genre !== 'all') return [];
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 4000);
+  try {
+    const cleanQ = String(query || '').replace(/[^\w\sа-яіїєґ]/gi, ' ').trim();
+    const qBase = cleanQ
+      ? `(collection:adult_movies OR subject:"erotic film" OR subject:"adult film") AND mediatype:movies AND title:(${cleanQ})`
+      : `(collection:adult_movies OR subject:"erotic film" OR subject:"adult film") AND mediatype:movies`;
+    const url = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(
+      qBase
+    )}&fl[]=identifier,title,year,downloads&sort[]=downloads+desc&rows=12&page=${page}&output=json`;
+    const res = await fetch(url, {
+      signal: ctrl.signal,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/136.0.0.0 Safari/537.36',
+        Accept: 'application/json',
+      },
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    const docs = Array.isArray(data?.response?.docs) ? data.response.docs : [];
+    return docs
+      .filter((d) => d?.identifier && d?.title)
+      .map((d) => {
+        const title = String(d.title).trim();
+        const year = d.year ? parseInt(String(d.year), 10) : 1985;
+        return {
+          id: `vip-arch-${d.identifier}`,
+          externalId: `arch-${d.identifier}`,
+          title,
+          originalTitle: title,
+          overview: `Класична повнометражна картина (${year}) з прямим високошвидкісним MP4-потоком без реклами.`,
+          posterPath: `https://archive.org/services/img/${encodeURIComponent(d.identifier)}`,
+          backdropPath: `https://archive.org/services/img/${encodeURIComponent(d.identifier)}`,
+          releaseDate: `${year}-01-01`,
+          year,
+          rating: 8.2,
+          voteCount: Number(d.downloads || 12000),
+          mediaType: 'movie',
+          genres: ['Повний фільм 18+', 'Класика'],
+          duration: 78,
+          quality: '1080p Ultra',
+          embedUrl: `https://archive.org/embed/${encodeURIComponent(d.identifier)}`,
+          watchPageUrl: `https://archive.org/details/${encodeURIComponent(d.identifier)}`,
+          isVelvetVip: true,
+        };
+      });
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchCombinedVipCatalog(opts) {
-  const [rtList, epList] = await Promise.all([
+  const [rtList, epList, archList] = await Promise.all([
     fetchRedTubeFullMovies(opts),
     fetchEpornerFullMovies(opts),
+    fetchArchiveAdultMovies(opts),
   ]);
   const seen = new Set();
   const merged = [];
-  for (const item of [...epList, ...rtList]) {
+  for (const item of [...epList, ...rtList, ...archList]) {
     const key = String(item.title || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 32);
     if (key && seen.has(key)) continue;
     if (key) seen.add(key);
@@ -600,50 +657,38 @@ async function fetchCombinedVipCatalog(opts) {
 
 async function extractDirectStreams(videoId) {
   const rawId = String(videoId || '').trim();
-  if (rawId.startsWith('rt-') || rawId.startsWith('vip-rt-')) {
-    const rtId = rawId.replace(/^(vip-)?rt-/, '');
-    const embedUrl = `https://embed.redtube.com/?id=${encodeURIComponent(rtId)}`;
+  if (rawId.startsWith('arch-') || rawId.startsWith('vip-arch-')) {
+    const archId = rawId.replace(/^(vip-)?arch-/, '');
+    const embedUrl = `https://archive.org/embed/${encodeURIComponent(archId)}`;
     try {
-      const embedRes = await fetch(embedUrl, {
+      const metaRes = await fetch(`https://archive.org/metadata/${encodeURIComponent(archId)}`, {
         headers: {
           'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/136.0.0.0 Safari/537.36',
-          Referer: 'https://www.redtube.com/',
         },
       });
-      const html = await embedRes.text();
-      const streams = [];
-      const seenUrls = new Set();
-      const pushStream = (rawUrl, labelHint) => {
-        const clean = String(rawUrl || '').replace(/\\\//g, '/').trim();
-        if (!clean.startsWith('http') || seenUrls.has(clean)) return;
-        seenUrls.add(clean);
-        const q = /2160|4k/i.test(clean)
-          ? '4K'
-          : /1080/i.test(clean)
-            ? '1080p'
-            : /720/i.test(clean)
-              ? '720p'
-              : /480/i.test(clean)
-                ? '480p'
-                : labelHint || 'HD';
-        const isHls = clean.includes('.m3u8');
-        streams.push({
-          label: `Direct ${isHls ? 'HLS' : 'MP4'} ${q}`,
-          url: clean,
-          quality: q,
-        });
-      };
-
-      const m3u8Matches = html.match(/https?:\\?\/\\?\/[^"'\s]+\.m3u8[^"'\s]*/gi) || [];
-      for (const u of m3u8Matches) pushStream(u, '1080p');
-
-      const mp4Matches = html.match(/https?:\\?\/\\?\/[^"'\s]+\.mp4[^"'\s]*/gi) || [];
-      for (const u of mp4Matches) pushStream(u, '720p');
-
+      const meta = metaRes.ok ? await metaRes.json().catch(() => null) : null;
+      const files = Array.isArray(meta?.files) ? meta.files : [];
+      const streams = files
+        .filter((f) => typeof f?.name === 'string' && /\.(mp4|m4v|webm)$/i.test(f.name) && Number(f.size || 0) > 20 * 1024 * 1024)
+        .sort((a, b) => Number(b.size || 0) - Number(a.size || 0))
+        .slice(0, 3)
+        .map((f) => ({
+          label: `Archive Direct MP4 (${Math.round(Number(f.size || 0) / (1024 * 1024))} MB)`,
+          url: `https://archive.org/download/${encodeURIComponent(archId)}/${f.name.split('/').map(encodeURIComponent).join('/')}`,
+          quality: /1080|hd/i.test(f.name) ? '1080p' : '720p',
+        }));
       return { ok: true, streams, embedUrl };
     } catch {
       return { ok: false, streams: [], embedUrl };
     }
+  }
+
+  if (rawId.startsWith('rt-') || rawId.startsWith('vip-rt-')) {
+    const rtId = rawId.replace(/^(vip-)?rt-/, '');
+    const embedUrl = `https://embed.redtube.com/?id=${encodeURIComponent(rtId)}`;
+    // Note: embed.redtube.com HTML only embeds a 689KB preview clip for related videos;
+    // full-length playback uses the AdBlocked iframe embed directly.
+    return { ok: true, streams: [], embedUrl };
   }
 
   const epId = rawId.replace(/^(vip-)?ep-/, '');
@@ -773,9 +818,9 @@ export default {
       }
 
       if (path === '/api/vip/catalog' && request.method === 'GET') {
-        const genre = url.searchParams.get('genre') || 'all';
+        const genre = url.searchParams.get('genre') || 'novelties';
         const page = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10));
-        const order = url.searchParams.get('order') || 'popularity';
+        const order = url.searchParams.get('order') || (genre === 'novelties' ? 'year' : 'popularity');
         const items = await fetchCombinedVipCatalog({ genre, page, order });
         return jsonRes({ ok: true, items, page, genre });
       }
