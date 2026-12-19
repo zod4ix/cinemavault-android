@@ -20,6 +20,8 @@ export interface ActorProfile {
   photoUrl: string;
   knownFor?: string;
   moviesCount?: number;
+  bio?: string;
+  residence?: string;
 }
 
 const actorProfileCache = new Map<string, ActorProfile>();
@@ -75,7 +77,30 @@ function normActorKey(name: string): string {
     .trim();
 }
 
-const KNOWN_EN_ALIASES: Record<string, string> = {};
+const KNOWN_EN_ALIASES: Record<string, string> = {
+  'бред пітт': 'Brad Pitt',
+  'бредом піттом': 'Brad Pitt',
+  'сільвестр сталлоне': 'Sylvester Stallone',
+  'сильвестр сталлоне': 'Sylvester Stallone',
+  'арман ассанте': 'Armand Assante',
+  'арман асанте': 'Armand Assante',
+  'арманом асанте': 'Armand Assante',
+  'арманом ассанте': 'Armand Assante',
+  'джекі чан': 'Jackie Chan',
+  'джеки чан': 'Jackie Chan',
+  'джекі чаном': 'Jackie Chan',
+  'майкл джордан': 'Michael Jordan',
+  'арнольд шварценеггер': 'Arnold Schwarzenegger',
+  'том генкс': 'Tom Hanks',
+  'том хэнкс': 'Tom Hanks',
+  'джонні депп': 'Johnny Depp',
+  'аль пачіно': 'Al Pacino',
+  'роберт де ніро': 'Robert De Niro',
+  'дензел вашингтон': 'Denzel Washington',
+  'кіану ривз': 'Keanu Reeves',
+  'скарлетт йоханссон': 'Scarlett Johansson',
+  'скарлет йохансон': 'Scarlett Johansson',
+};
 for (const star of POPULAR_STARS_SEED) {
   KNOWN_EN_ALIASES[normActorKey(star.name)] = star.englishName;
   KNOWN_EN_ALIASES[normActorKey(star.englishName)] = star.englishName;
@@ -177,6 +202,18 @@ export async function resolveActorProfile(
     }
   }
 
+  // 4. Concise Wikipedia bio fallback (zero key needed)
+  let bio = '';
+  try {
+    const wikiUk = await httpGetJson(
+      `https://uk.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(cleanName.replace(/\s+/g, '_'))}`,
+      2500
+    ).catch(() => null);
+    if (wikiUk?.extract && wikiUk.type !== 'disambiguation') {
+      bio = String(wikiUk.extract).split(/(?<=[.!?])\s+/).slice(0, 2).join(' ');
+    }
+  } catch {}
+
   const profile: ActorProfile = {
     id: imdbPersonId || `actor-${key.replace(/\s+/g, '-')}`,
     name: cleanName,
@@ -184,6 +221,7 @@ export async function resolveActorProfile(
     imdbPersonId,
     photoUrl: photoUrl || createActorAvatarFallback(cleanName),
     knownFor,
+    bio: bio || undefined,
   };
   actorProfileCache.set(key, profile);
   return profile;

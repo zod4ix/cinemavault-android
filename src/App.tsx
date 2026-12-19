@@ -124,6 +124,7 @@ const MainAppContent: React.FC = () => {
     error?: string;
     result: AiPlotSearchResult | null;
     cards: ResolvedAiSuggestionCard[];
+    topRecMedia?: MediaItem;
   }>({
     query: '',
     loading: false,
@@ -548,6 +549,9 @@ const MainAppContent: React.FC = () => {
           aiRes.featuredActors || [],
           {
             rawQuery: clean,
+            actorEnglishName: aiRes.actorInfo?.englishName,
+            isActorQuery: aiRes.queryType === 'actor',
+            topRecommendation: aiRes.topRecommendation,
             isCurrent: () => latestAiReqRef.current === aiReqId,
           }
         );
@@ -558,6 +562,7 @@ const MainAppContent: React.FC = () => {
           loading: false,
           result: aiRes,
           cards: resolved.cards,
+          topRecMedia: resolved.topRecMedia,
         });
         setAiSearchBanner({
           loading: false,
@@ -892,10 +897,7 @@ const MainAppContent: React.FC = () => {
         isVelvetActive={isVelvetActive}
         onOpenVelvet={handleOpenVelvet}
         onOpenAiSetup={() => setIsAiSetupOpen(true)}
-        onAiSearchSubmit={(q) => {
-          setSearchQuery(q);
-          runAiPlotSearch(q);
-        }}
+        onAiSearchSubmit={(q) => runAiPlotSearch(q)}
         onOpenUpdate={() => setIsUpdateOpen(true)}
         hasAppUpdate={Boolean(updateInfo?.hasUpdate)}
         focusTrigger={searchFocusTrigger}
@@ -1515,6 +1517,7 @@ const MainAppContent: React.FC = () => {
         error={aiResultsState.error}
         result={aiResultsState.result}
         cards={aiResultsState.cards}
+        topRecMedia={aiResultsState.topRecMedia}
         onClose={closeAiResultsModal}
         onSelectMedia={(media) => {
           setIsAiResultsOpen(false);

@@ -17,7 +17,7 @@ import {
 } from './tmdb';
 import { cinemetaCatalog, cinemetaSearch, GENRE_TO_CINEMETA } from './cinemeta';
 import { isRussianOrSoviet } from './contentFilter';
-import { AiMovieSuggestion } from './aiSearch';
+import { AiMovieSuggestion, AiTopRecommendation } from './aiSearch';
 import { deduplicateMediaItems } from './mediaDedupe';
 import { fetchActorFilmography } from './actors';
 
@@ -408,15 +408,24 @@ export interface ResolvedAiSuggestionCard {
 export async function resolveAiSuggestionsToMedia(
   suggestions: AiMovieSuggestion[],
   featuredActors: string[] = [],
-  options: { rawQuery?: string; isCurrent?: () => boolean } = {}
+  options: {
+    rawQuery?: string;
+    actorEnglishName?: string;
+    isActorQuery?: boolean;
+    topRecommendation?: AiTopRecommendation;
+    isCurrent?: () => boolean;
+  } = {}
 ): Promise<{
   cards: ResolvedAiSuggestionCard[];
   allMedia: MediaItem[];
+  topRecMedia?: MediaItem;
 }> {
   const isCurrent = options.isCurrent || (() => true);
   const queryLower = (options.rawQuery || '').toLowerCase();
   const isActorQuery =
-    /(з\s+[а-яіїєґa-z]|with\s+|starring|актор|actor|с\s+[а-яёa-z]|фільми\s+з|фильмы\s+с|кіно\s+з)/i.test(
+    Boolean(options.isActorQuery) ||
+    Boolean(options.actorEnglishName) ||
+    /(з\s+[а-яіїєґa-z]|with\s+|starring|актор|actor|с\s+[а-яёa-z]|фільми\s+з|фильмы\s+с|кіно\s+з|останн.*фільм)/i.test(
       queryLower
     );
 
@@ -516,24 +525,60 @@ export async function resolveAiSuggestionsToMedia(
     return { suggestion: sug, media: fallbackMedia };
   };
 
+  const actorTarget = options.actorEnglishName || featuredActors[0] || '';
   const cardsPromise = Promise.all(suggestions.slice(0, 8).map(resolveSingle));
   const actorPromise =
-    isActorQuery && featuredActors[0]
-      ? withTimeout(fetchActorFilmography(featuredActors[0]), 6500, {
+    isActorQuery && actorTarget
+      ? withTimeout(fetchActorFilmography(actorTarget), 6500, {
           profile: null as any,
           movies: [] as MediaItem[],
         }).then((r) => r.movies || [])
       : Promise.resolve([] as MediaItem[]);
 
-  const [cards, actorMovies] = await Promise.all([cardsPromise, actorPromise]);
+  const [rawCards, actorMovies] = await Promise.all([cardsPromise, actorPromise]);
   if (!isCurrent()) {
     return { cards: [], allMedia: [] };
   }
 
+  const seenCardIds = new Set(rawCards.map((c) => String(c.media.id)));
+  const finalCards: ResolvedAiSuggestionCard[] = [...rawCards];
+
+  // Supplement missing or short lists with verified actor filmography items
+  if (isActorQuery && finalCards.length < 6 && actorMovies.length > 0) {
+    for (const am of actorMovies.filter((m) => !isRussianOrSoviet(m))) {
+      if (finalCards.length >= 8) break;
+      if (seenCardIds.has(String(am.id))) continue;
+      seenCardIds.add(String(am.id));
+      finalCards.push({
+        suggestion: {
+          englishTitle: am.originalTitle || am.title,
+          localTitle: am.title,
+          year: am.year,
+          mediaType: am.mediaType,
+          reason: `Фільм із фільмографії ${actorTarget}`,
+        },
+        media: am,
+      });
+    }
+  }
+
   const allMedia = deduplicateMediaItems([
-    ...cards.map((c) => c.media),
+    ...finalCards.map((c) => c.media),
     ...actorMovies.filter((m) => !isRussianOrSoviet(m)),
   ]);
 
-  return { cards, allMedia };
+  let topRecMedia: MediaItem | undefined;
+  if (options.topRecommendation) {
+    const tEn = norm(options.topRecommendation.englishTitle);
+    const tLoc = norm(options.topRecommendation.localTitle);
+    topRecMedia =
+      allMedia.find(
+        (m) =>
+          norm(m.originalTitle || '') === tEn ||
+          norm(m.title || '') === tLoc ||
+          norm(m.title || '') === tEn
+      ) || allMedia[0];
+  }
+
+  return { cards: finalCards, allMedia, topRecMedia };
 }

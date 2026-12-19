@@ -1,11 +1,28 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { X, Users, Film, Loader2, ExternalLink } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  X,
+  Users,
+  Film,
+  Loader2,
+  ExternalLink,
+  MapPin,
+  CalendarClock,
+  Video,
+  ThumbsUp,
+  Play,
+  Sparkles,
+} from 'lucide-react';
 import { MediaItem } from '../types/movie';
 import {
   ActorProfile,
   createActorAvatarFallback,
   fetchActorFilmography,
 } from '../services/actors';
+import {
+  AiActorDossier,
+  AiTopRecommendation,
+  fetchAiActorDossier,
+} from '../services/aiSearch';
 import { MediaCard } from './MediaCard';
 import { useLanguage } from '../i18n/LanguageContext';
 
@@ -28,9 +45,11 @@ export const ActorModal: React.FC<ActorModalProps> = ({
   favorites,
   onToggleFavorite,
 }) => {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const [profile, setProfile] = useState<ActorProfile | null>(initialProfile || null);
   const [movies, setMovies] = useState<MediaItem[]>([]);
+  const [dossier, setDossier] = useState<AiActorDossier | null>(null);
+  const [aiTopRec, setAiTopRec] = useState<AiTopRecommendation | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
 
@@ -39,19 +58,26 @@ export const ActorModal: React.FC<ActorModalProps> = ({
     let active = true;
     setProfile(initialProfile || null);
     setMovies([]);
+    setDossier(null);
+    setAiTopRec(null);
     setLoading(true);
 
     const tId = setTimeout(() => closeBtnRef.current?.focus({ preventScroll: true }), 80);
 
-    fetchActorFilmography(actorName)
-      .then((res) => {
+    Promise.all([
+      fetchActorFilmography(actorName).then((res) => {
         if (!active) return;
         setProfile(res.profile);
         setMovies(res.movies);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+      }),
+      fetchAiActorDossier(actorName, language).then((aiRes) => {
+        if (!active) return;
+        if (aiRes.dossier) setDossier(aiRes.dossier);
+        if (aiRes.topRec) setAiTopRec(aiRes.topRec);
+      }),
+    ]).finally(() => {
+      if (active) setLoading(false);
+    });
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -65,9 +91,27 @@ export const ActorModal: React.FC<ActorModalProps> = ({
       clearTimeout(tId);
       window.removeEventListener('keydown', onKey);
     };
-  }, [actorName, initialProfile, onClose]);
+  }, [actorName, initialProfile, language, onClose]);
+
+  const recommendedMovie = useMemo<MediaItem | null>(() => {
+    if (movies.length === 0) return null;
+    if (aiTopRec) {
+      const targetEn = aiTopRec.englishTitle.toLowerCase();
+      const targetLoc = aiTopRec.localTitle.toLowerCase();
+      const matched = movies.find(
+        (m) =>
+          (m.originalTitle || '').toLowerCase() === targetEn ||
+          m.title.toLowerCase() === targetLoc ||
+          m.title.toLowerCase() === targetEn
+      );
+      if (matched) return matched;
+    }
+    return [...movies].sort((a, b) => (b.rating || 0) - (a.rating || 0))[0];
+  }, [movies, aiTopRec]);
 
   if (!actorName) return null;
+
+  const bioText = dossier?.bio || profile?.bio || profile?.knownFor;
 
   return (
     <div
@@ -78,10 +122,10 @@ export const ActorModal: React.FC<ActorModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-5xl bg-[#0b101b] border-t sm:border border-amber-500/25 rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]"
+        className="relative w-full max-w-5xl bg-[#080a11] border-t sm:border border-amber-500/30 rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]"
       >
         {/* Top Profile Header */}
-        <div className="p-4 sm:p-6 bg-gradient-to-r from-[#17111d] via-[#101726] to-[#0b101b] border-b border-white/10 flex items-center justify-between gap-4 shrink-0">
+        <div className="p-4 sm:p-6 bg-gradient-to-r from-[#17121e] via-[#101626] to-[#090c14] border-b border-white/10 flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3.5 sm:gap-5 min-w-0">
             <img
               src={profile?.photoUrl || createActorAvatarFallback(actorName)}
@@ -89,7 +133,7 @@ export const ActorModal: React.FC<ActorModalProps> = ({
               onError={(e) => {
                 (e.target as HTMLImageElement).src = createActorAvatarFallback(actorName);
               }}
-              className="w-16 h-20 sm:w-20 sm:h-24 rounded-2xl object-cover object-top border-2 border-amber-400/40 shadow-lg shrink-0 bg-slate-900"
+              className="w-16 h-20 sm:w-20 sm:h-24 rounded-2xl object-cover object-top border-2 border-amber-400/50 shadow-lg shrink-0 bg-slate-900"
             />
             <div className="min-w-0 space-y-1">
               <div className="flex items-center gap-2 flex-wrap">
@@ -109,7 +153,7 @@ export const ActorModal: React.FC<ActorModalProps> = ({
                 )}
               </div>
               <h2 className="text-lg sm:text-2xl font-black text-white truncate">
-                {profile?.name || actorName}
+                {dossier?.name || profile?.name || actorName}
               </h2>
               {profile?.knownFor && (
                 <p className="text-xs text-slate-400 line-clamp-1">{profile.knownFor}</p>
@@ -129,38 +173,116 @@ export const ActorModal: React.FC<ActorModalProps> = ({
           </button>
         </div>
 
-        {/* Filmography Grid */}
-        <div className="p-4 sm:p-6 overflow-y-auto custom-scrollbar flex-1">
+        {/* Scrollable Content: 1. About Actor -> 2. Filmography -> 3. Recommendation */}
+        <div className="p-4 sm:p-6 overflow-y-auto custom-scrollbar flex-1 space-y-5">
+          {/* 1. ABOUT ACTOR */}
+          {(bioText || dossier?.residence || dossier?.latestMovie || dossier?.upcomingProject) && (
+            <div className="p-3.5 sm:p-4 rounded-2xl bg-gradient-to-br from-[#131827] to-[#0b0e18] border border-amber-400/25 space-y-3">
+              <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-amber-300 uppercase tracking-wider">
+                <Sparkles className="w-3.5 h-3.5" /> Про актора
+              </div>
+              {bioText && (
+                <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">{bioText}</p>
+              )}
+              {(dossier?.residence || dossier?.latestMovie || dossier?.upcomingProject) && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {dossier.residence && (
+                    <div className="px-3 py-2 rounded-xl bg-black/35 border border-white/10 space-y-0.5">
+                      <div className="text-[10px] font-extrabold text-amber-300 uppercase flex items-center gap-1">
+                        <MapPin className="w-3 h-3" /> Де живе
+                      </div>
+                      <p className="text-xs text-slate-200 font-medium">{dossier.residence}</p>
+                    </div>
+                  )}
+                  {dossier.latestMovie && (
+                    <div className="px-3 py-2 rounded-xl bg-black/35 border border-white/10 space-y-0.5">
+                      <div className="text-[10px] font-extrabold text-sky-300 uppercase flex items-center gap-1">
+                        <CalendarClock className="w-3 h-3" /> Останній фільм
+                      </div>
+                      <p className="text-xs text-slate-200 font-medium">{dossier.latestMovie}</p>
+                    </div>
+                  )}
+                  {dossier.upcomingProject && (
+                    <div className="px-3 py-2 rounded-xl bg-black/35 border border-white/10 space-y-0.5">
+                      <div className="text-[10px] font-extrabold text-emerald-300 uppercase flex items-center gap-1">
+                        <Video className="w-3 h-3" /> Зараз знімається
+                      </div>
+                      <p className="text-xs text-slate-200 font-medium">{dossier.upcomingProject}</p>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 2. FILMOGRAPHY */}
           {loading && movies.length === 0 ? (
-            <div className="py-16 flex flex-col items-center justify-center gap-3 text-slate-400">
+            <div className="py-14 flex flex-col items-center justify-center gap-3 text-slate-400">
               <Loader2 className="w-9 h-9 text-amber-400 animate-spin" />
               <p className="text-xs sm:text-sm font-semibold">
                 Завантажуємо фільмографію {actorName}...
               </p>
             </div>
           ) : movies.length > 0 ? (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
-              {movies.map((m) => (
-                <MediaCard
-                  key={`actor-mov-${m.id}`}
-                  media={m}
-                  onClick={(clicked) => {
-                    onClose();
-                    onSelectMedia(clicked);
-                  }}
-                  onPlay={(clicked) => {
-                    onClose();
-                    onPlayMedia(clicked);
-                  }}
-                  isFavorite={favorites.some((f) => f.id.toString() === m.id.toString())}
-                  onToggleFavorite={onToggleFavorite}
-                />
-              ))}
+            <div className="space-y-3">
+              <h3 className="text-xs sm:text-sm font-extrabold text-white uppercase tracking-wider flex items-center gap-2">
+                <Film className="w-4 h-4 text-red-500" />
+                <span>Фільмографія ({movies.length})</span>
+              </h3>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
+                {movies.map((m) => (
+                  <MediaCard
+                    key={`actor-mov-${m.id}`}
+                    media={m}
+                    onClick={(clicked) => {
+                      onClose();
+                      onSelectMedia(clicked);
+                    }}
+                    onPlay={(clicked) => {
+                      onClose();
+                      onPlayMedia(clicked);
+                    }}
+                    isFavorite={favorites.some((f) => f.id.toString() === m.id.toString())}
+                    onToggleFavorite={onToggleFavorite}
+                  />
+                ))}
+              </div>
             </div>
           ) : (
-            <div className="py-16 text-center space-y-2 text-slate-400">
+            <div className="py-14 text-center space-y-2 text-slate-400">
               <Film className="w-10 h-10 mx-auto text-slate-600" />
               <p className="text-sm">{t('nothingFound')}</p>
+            </div>
+          )}
+
+          {/* 3. RECOMMENDATION: WHAT TO WATCH */}
+          {recommendedMovie && (
+            <div className="p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-amber-500/15 via-[#18151f] to-rose-950/30 border border-amber-400/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <div className="flex items-center gap-1.5 text-amber-300 text-[11px] font-black uppercase tracking-wider">
+                  <ThumbsUp className="w-3.5 h-3.5" />
+                  <span>Рекомендація: що подивитись</span>
+                </div>
+                <h4 className="text-sm sm:text-base font-extrabold text-white">
+                  {aiTopRec?.localTitle || recommendedMovie.title}
+                  {recommendedMovie.year ? ` (${recommendedMovie.year})` : ''}
+                </h4>
+                <p className="text-xs text-slate-200 leading-relaxed">
+                  {aiTopRec?.whyWatch ||
+                    `Один із найрейтинговіших проєктів за участю ${dossier?.name || profile?.name || actorName}.`}
+                </p>
+              </div>
+              <button
+                type="button"
+                tabIndex={0}
+                onClick={() => {
+                  onClose();
+                  onPlayMedia(recommendedMovie);
+                }}
+                className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-yellow-500 hover:from-amber-300 hover:to-yellow-400 text-slate-950 text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 shrink-0 shadow-lg shadow-amber-500/20 tv-btn-focus focus:outline-none"
+              >
+                <Play className="w-4 h-4 fill-slate-950" /> Дивитись зараз
+              </button>
             </div>
           )}
         </div>
