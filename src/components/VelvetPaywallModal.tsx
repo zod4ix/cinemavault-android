@@ -260,7 +260,7 @@ export const VelvetPaywallModal: React.FC<VelvetPaywallModalProps> = ({
               </div>
               <div className="flex items-center gap-2">
                 <Lock className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>Окремий <strong>пошук по назві</strong> + P2P торренти</span>
+                <span><strong>1 ключ = до 2 пристроїв</strong> одночасно (ПК + Android / TV)</span>
               </div>
             </div>
           </div>
@@ -268,7 +268,7 @@ export const VelvetPaywallModal: React.FC<VelvetPaywallModalProps> = ({
           {/* Step 1: Tariff */}
           <div className="space-y-2">
             <p className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
-              1. Оберіть абонемент:
+              1. Оберіть абонемент (діє на 2 пристроях):
             </p>
             <div className="grid grid-cols-2 gap-3">
               <button
@@ -282,7 +282,7 @@ export const VelvetPaywallModal: React.FC<VelvetPaywallModalProps> = ({
               >
                 <div className="flex items-center justify-between text-[11px] font-bold text-amber-300">
                   <span>VIP 2 МІСЯЦІ</span>
-                  <span>60 днів</span>
+                  <span>60 днів • 2 пристрої</span>
                 </div>
                 <div className="text-xl sm:text-2xl font-black text-white mt-1">$10</div>
               </button>
@@ -301,7 +301,7 @@ export const VelvetPaywallModal: React.FC<VelvetPaywallModalProps> = ({
                 </span>
                 <div className="flex items-center justify-between text-[11px] font-bold text-amber-300">
                   <span>VIP 1 РІК</span>
-                  <span>365 днів</span>
+                  <span>365 днів • 2 пристрої</span>
                 </div>
                 <div className="text-xl sm:text-2xl font-black text-white mt-1">$50</div>
               </button>
@@ -492,7 +492,7 @@ export const VelvetPaywallModal: React.FC<VelvetPaywallModalProps> = ({
           <form onSubmit={handleActivate} className="p-3.5 sm:p-4 rounded-2xl bg-black/50 border border-amber-500/35 space-y-2.5">
             <label className="text-xs font-extrabold uppercase tracking-wider text-amber-300 flex items-center gap-2">
               <KeyRound className="w-4 h-4" />
-              <span>3. Вже маєте ключ доступу? Введіть його нижче:</span>
+              <span>3. Вже маєте ключ доступу? Введіть його нижче (до 2 пристроїв):</span>
             </label>
             <div className="flex flex-col sm:flex-row gap-2">
               <input

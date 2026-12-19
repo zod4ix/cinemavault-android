@@ -159,7 +159,7 @@ export const VelvetRoomHub: React.FC<VelvetRoomHubProps> = ({
                 <p className="text-[11px] text-amber-300/85 font-semibold truncate">
                   {session.isPerpetual
                     ? '👑 VIP MASTER • Вічний доступ'
-                    : `${session.planLabel} • Залишилось ${session.daysRemaining} дн.`}
+                    : `${session.planLabel} • Залишилось ${session.daysRemaining} дн. • До 2 пристроїв`}
                 </p>
               </div>
             </div>

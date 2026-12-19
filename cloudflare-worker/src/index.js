@@ -165,12 +165,13 @@ async function handleActivateOrVerify(request, env, isActivate) {
       .bind(normalizedKey)
       .first();
     const count = Number(devCountRow?.cnt || 0);
-    if (count >= (row.max_devices || 2)) {
+    const maxDevices = Math.max(2, Number(row.max_devices || 2));
+    if (count >= maxDevices) {
       return jsonRes(
         {
           ok: false,
           valid: false,
-          error: `Ліміт пристроїв (${row.max_devices || 2}) для цього ключа вичерпано.`,
+          error: `Ліміт пристроїв (${maxDevices} пристрої на 1 ключ) вичерпано.`,
         },
         403
       );
@@ -220,6 +221,7 @@ async function handleActivateOrVerify(request, env, isActivate) {
     planId: row.plan_id,
     planLabel: row.plan_id === '1y' ? 'VIP • 1 Рік' : 'VIP • 2 Місяці',
     isPerpetual: Boolean(row.is_perpetual),
+    maxDevices: Math.max(2, Number(row.max_devices || 2)),
     activatedAt,
     expiresAt,
     daysRemaining,
