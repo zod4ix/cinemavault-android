@@ -8,9 +8,21 @@ const VIP_SESSION_KEY = 'cv_velvet_vip_session_v1';
 const VIP_WORKER_URL_KEY = 'cv_velvet_worker_url_v1';
 const VIP_DEVICE_ID_KEY = 'cv_velvet_device_id_v1';
 
-// Default Worker URL (can be updated after `wrangler deploy` or overridden in settings)
+// Default Worker URL
 export const DEFAULT_VELVET_WORKER_URL = 'https://cinemavault-velvet-hub.zod4ix.workers.dev';
-export const DEFAULT_TELEGRAM_BOT_USERNAME = 'vinegret_content_assistant_bot';
+
+export interface VipPaymentConfig {
+  card1: string;
+  card2: string;
+  supportTelegramUrl: string;
+}
+
+export interface VipPaymentRequestStatus {
+  ok: boolean;
+  status: 'pending' | 'approved' | 'rejected' | 'not_found';
+  issuedKey?: string | null;
+  planId?: '2m' | '1y';
+}
 
 export interface VelvetVipSession {
   key: string;
@@ -292,9 +304,56 @@ export async function verifyCurrentVelvetSession(): Promise<VelvetVipSession | n
   return current;
 }
 
-export function buildTelegramPaymentUrl(planId: '2m' | '1y'): string {
-  const deviceId = getVelvetDeviceId();
-  return `https://t.me/${DEFAULT_TELEGRAM_BOT_USERNAME}?start=plan_${planId}_${deviceId}`;
+export async function fetchVipPaymentConfig(): Promise<VipPaymentConfig> {
+  try {
+    const data = await httpGetJson(`${getVelvetWorkerUrl()}/api/vip/config`, 4500);
+    if (data?.ok) {
+      return {
+        card1: String(data.card1 || '').trim(),
+        card2: String(data.card2 || '').trim(),
+        supportTelegramUrl: String(data.supportTelegramUrl || '').trim(),
+      };
+    }
+  } catch {}
+  return { card1: '', card2: '', supportTelegramUrl: '' };
+}
+
+export async function submitVipPaymentRequest(params: {
+  planId: '2m' | '1y';
+  cardVariant: 'card1' | 'card2';
+  contact: string;
+  note?: string;
+}): Promise<{ ok: boolean; requestId?: string; error?: string }> {
+  try {
+    const res = await fetch(`${getVelvetWorkerUrl()}/api/vip/request-key`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...params,
+        deviceId: getVelvetDeviceId(),
+      }),
+    });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.ok && data?.requestId) {
+      return { ok: true, requestId: data.requestId };
+    }
+    return { ok: false, error: data?.error || 'Не вдалося надіслати заявку.' };
+  } catch {
+    return { ok: false, error: 'Помилка мережі. Спробуйте ще раз.' };
+  }
+}
+
+export async function checkVipPaymentRequestStatus(
+  requestId: string
+): Promise<VipPaymentRequestStatus> {
+  try {
+    const data = await httpGetJson(
+      `${getVelvetWorkerUrl()}/api/vip/request-status?id=${encodeURIComponent(requestId)}`,
+      4000
+    );
+    if (data?.ok) return data;
+  } catch {}
+  return { ok: false, status: 'pending' };
 }
 
 // ─────────────────────── DIRECT FULL-LENGTH 18+ SOURCES & CATALOG ───────────────────────

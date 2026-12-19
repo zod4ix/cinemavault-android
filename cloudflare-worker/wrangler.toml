@@ -3,7 +3,7 @@ main = "src/index.js"
 compatibility_date = "2025-02-01"
 
 [vars]
-TELEGRAM_BOT_USERNAME = "vinegret_content_assistant_bot"
+PUBLIC_SUPPORT_TG = ""
 ADMIN_CHAT_ID = "420594878"
 PLAN_2M_PRICE_USD = "10"
 PLAN_1Y_PRICE_USD = "50"

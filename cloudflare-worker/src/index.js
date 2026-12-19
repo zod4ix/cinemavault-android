@@ -1,9 +1,10 @@
 /**
- * CinemaVault PRO — Velvet Royale 18+ Cloudflare Worker
+ * CinemaVault PRO — VIP Кінозал 18+ Cloudflare Worker
  * Handles:
  *  1) Subscription Key Activation, Verification & Device Binding (D1)
- *  2) Direct Full-Length 18+ Movie & Adult Animation Catalog + Stream Extraction
- *  3) Telegram VIP Payment & Key Issuance Bot Webhook (2 Card Options)
+ *  2) Payment Card Config (2 Variants), Client Payment Requests & Auto-Unlock Polling
+ *  3) Admin Private Telegram Alerts (1-click signed approve links — clients NEVER enter your personal bot)
+ *  4) Direct Full-Length 18+ Movie & Adult Animation Catalog + Stream Extraction
  */
 
 const MASTER_KEY_SHA256 = '8e7f2726d07f30b311eff188461a5efc1abfca34944186244eb5d25d0a87dc6e';
@@ -24,11 +25,22 @@ function jsonRes(data, status = 200) {
   });
 }
 
+function htmlRes(html, status = 200) {
+  return new Response(html, {
+    status,
+    headers: { 'Content-Type': 'text/html; charset=utf-8' },
+  });
+}
+
 async function sha256Hex(text) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(text || '').trim()));
   return Array.from(new Uint8Array(buf))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
+}
+
+async function signAdminAction(secret, payload) {
+  return sha256Hex(`${secret || 'cv-admin-fallback'}|${payload}`);
 }
 
 function generateVipKeyCode(planId) {
@@ -38,7 +50,7 @@ function generateVipKeyCode(planId) {
     crypto.getRandomValues(bytes);
     return Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
   };
-  const prefix = planId === '1y' ? 'CV-ROYAL' : 'CV-VIP';
+  const prefix = planId === '1y' ? 'CV-VIP1Y' : 'CV-VIP2M';
   return `${prefix}-${rand(4)}-${rand(4)}`;
 }
 
@@ -97,14 +109,13 @@ async function handleActivateOrVerify(request, env, isActivate) {
     return jsonRes({ ok: false, valid: false, error: 'Введіть ключ доступу' }, 400);
   }
 
-  // 1. Check Owner Perpetual Master Key via SHA-256
   const hash = await sha256Hex(rawKey);
   if (hash === MASTER_KEY_SHA256) {
     return jsonRes({
       ok: true,
       valid: true,
       planId: 'master',
-      planLabel: 'ROYAL MASTER • Вічний доступ',
+      planLabel: 'VIP MASTER • Вічний доступ',
       isPerpetual: true,
       daysRemaining: 99999,
       expiresAt: null,
@@ -131,7 +142,6 @@ async function handleActivateOrVerify(request, env, isActivate) {
   let activatedAt = row.activated_at;
   let expiresAt = row.expires_at;
 
-  // Bind device (max 2 devices per key)
   const existingDevice = await env.DB.prepare(
     'SELECT * FROM key_devices WHERE key_code = ? AND device_id = ?'
   )
@@ -171,7 +181,6 @@ async function handleActivateOrVerify(request, env, isActivate) {
       .run();
   }
 
-  // First activation sets timer
   if (!activatedAt) {
     activatedAt = now;
     expiresAt = now + Number(row.duration_days || 60) * 24 * 60 * 60 * 1000;
@@ -188,7 +197,7 @@ async function handleActivateOrVerify(request, env, isActivate) {
       valid: false,
       expired: true,
       expiresAt,
-      error: 'Термін дії вашого VIP-ключа закінчився. Продовжіть підписку в Telegram.',
+      error: 'Термін дії вашого VIP-ключа закінчився. Продовжіть абонемент.',
     });
   }
 
@@ -199,12 +208,211 @@ async function handleActivateOrVerify(request, env, isActivate) {
     ok: true,
     valid: true,
     planId: row.plan_id,
-    planLabel: row.plan_id === '1y' ? 'ROYAL • 1 Рік' : 'VIP • 2 Місяці',
+    planLabel: row.plan_id === '1y' ? 'VIP • 1 Рік' : 'VIP • 2 Місяці',
     isPerpetual: Boolean(row.is_perpetual),
     activatedAt,
     expiresAt,
     daysRemaining,
   });
+}
+
+// ─────────────────────── IN-APP PAYMENT REQUEST & 1-CLICK ADMIN APPROVAL ───────────────────────
+
+async function handleCreatePaymentRequest(request, env, originUrl) {
+  let body = {};
+  try {
+    body = await request.json();
+  } catch {
+    return jsonRes({ ok: false, error: 'Некоректний запит' }, 400);
+  }
+
+  const planId = body.planId === '1y' ? '1y' : '2m';
+  const cardVariant = body.cardVariant === 'card2' ? 'card2' : 'card1';
+  const contact = String(body.contact || '').trim().slice(0, 120);
+  const note = String(body.note || '').trim().slice(0, 200);
+  const deviceId = String(body.deviceId || '').trim().slice(0, 80);
+
+  if (!contact && !note) {
+    return jsonRes(
+      { ok: false, error: 'Вкажіть ваш Telegram (@нік) або час/деталі оплати.' },
+      400
+    );
+  }
+
+  const reqId = `REQ-${Date.now().toString(36).toUpperCase()}`;
+  const amountUsd = planId === '1y' ? 50 : 10;
+  const now = Date.now();
+
+  if (env.DB) {
+    await env.DB.prepare(
+      `INSERT INTO payment_requests
+        (id, tg_user_id, tg_username, tg_first_name, device_id, plan_id, amount_usd, card_variant, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
+    )
+      .bind(reqId, contact || 'in-app', contact, note, deviceId, planId, amountUsd, cardVariant, now, now)
+      .run();
+  }
+
+  const adminId = String(env.ADMIN_CHAT_ID || '420594878');
+  const secret = env.ADMIN_SECRET || env.TELEGRAM_BOT_TOKEN || 'cv-secret';
+  const sig2m = await signAdminAction(secret, `${reqId}:approve_2m`);
+  const sig1y = await signAdminAction(secret, `${reqId}:approve_1y`);
+  const sigRej = await signAdminAction(secret, `${reqId}:reject`);
+
+  const link2m = `${originUrl}/admin/action?req=${encodeURIComponent(reqId)}&op=approve_2m&sig=${sig2m}`;
+  const link1y = `${originUrl}/admin/action?req=${encodeURIComponent(reqId)}&op=approve_1y&sig=${sig1y}`;
+  const linkRej = `${originUrl}/admin/action?req=${encodeURIComponent(reqId)}&op=reject&sig=${sigRej}`;
+
+  await tgCall(env, 'sendMessage', {
+    chat_id: adminId,
+    parse_mode: 'HTML',
+    disable_web_page_preview: true,
+    text: [
+      `🎬 <b>НОВА ОПЛАТА В VIP КІНОЗАЛ 18+ (${reqId})</b>`,
+      `💰 Тариф: <b>${planId === '1y' ? '1 рік ($50)' : '2 місяці ($10)'}</b>`,
+      `💳 Варіант картки: <b>${cardVariant === 'card2' ? 'Картка №2' : 'Картка №1'}</b>`,
+      `👤 Контакт клієнта: <code>${escapeHtml(contact || 'не вказано')}</code>`,
+      note ? `📝 Примітка/час: <code>${escapeHtml(note)}</code>` : '',
+      '',
+      `👉 <a href="${link2m}">✅ ПІДТВЕРДИТИ 2 МІС ($10)</a>`,
+      `👉 <a href="${link1y}">👑 ПІДТВЕРДИТИ 1 РІК ($50)</a>`,
+      `👉 <a href="${linkRej}">❌ Відхилити заявку</a>`,
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  });
+
+  return jsonRes({
+    ok: true,
+    requestId: reqId,
+    status: 'pending',
+  });
+}
+
+function escapeHtml(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+async function handleAdminAction(url, env) {
+  const reqId = url.searchParams.get('req') || '';
+  const op = url.searchParams.get('op') || '';
+  const sig = url.searchParams.get('sig') || '';
+  const secret = env.ADMIN_SECRET || env.TELEGRAM_BOT_TOKEN || 'cv-secret';
+  const expected = await signAdminAction(secret, `${reqId}:${op}`);
+
+  if (!reqId || !op || sig !== expected) {
+    return htmlRes('<h2>⛔ Невірний підпис доступу</h2>', 403);
+  }
+
+  if (op === 'reject') {
+    if (env.DB) {
+      await env.DB.prepare('UPDATE payment_requests SET status = ?, updated_at = ? WHERE id = ?')
+        .bind('rejected', Date.now(), reqId)
+        .run();
+    }
+    return htmlRes(
+      `<body style="background:#0b0710;color:#fff;font-family:sans-serif;padding:32px">
+        <h2>❌ Заявку ${escapeHtml(reqId)} відхилено</h2>
+      </body>`
+    );
+  }
+
+  const existing = env.DB
+    ? await env.DB.prepare('SELECT * FROM payment_requests WHERE id = ?').bind(reqId).first()
+    : null;
+
+  if (existing?.status === 'approved' && existing?.issued_key) {
+    return htmlRes(
+      `<body style="background:#0b0710;color:#fff;font-family:sans-serif;padding:32px">
+        <h2>✅ Заявку ${escapeHtml(reqId)} вже було підтверджено</h2>
+        <p>Виданий ключ (додаток клієнта вже отримав його автоматично):</p>
+        <div style="font-size:24px;font-weight:bold;color:#fbbf24;background:#1a0f1d;padding:16px;border-radius:12px;display:inline-block">${escapeHtml(existing.issued_key)}</div>
+      </body>`
+    );
+  }
+
+  const planId = op === 'approve_1y' ? '1y' : '2m';
+  const { keyCode, durationDays } = await issueAccessKey(env, planId, 'admin-link', reqId);
+
+  if (env.DB) {
+    await env.DB.prepare(
+      'UPDATE payment_requests SET status = ?, issued_key = ?, updated_at = ? WHERE id = ?'
+    )
+      .bind('approved', keyCode, Date.now(), reqId)
+      .run();
+  }
+
+  return htmlRes(
+    `<body style="background:#0b0710;color:#fff;font-family:sans-serif;padding:32px;max-width:560px;margin:auto">
+      <h2 style="color:#34d399">🎉 Ключ успішно видано!</h2>
+      <p>Заявка: <b>${escapeHtml(reqId)}</b> • Термін: <b>${durationDays} днів</b></p>
+      <p>Клієнт у додатку отримає цей ключ автоматично за кілька секунд (або можете скопіювати й надіслати йому):</p>
+      <div style="font-size:24px;font-weight:bold;color:#fbbf24;background:#1a0f1d;padding:16px;border-radius:12px;border:1px solid #fbbf2455;margin:16px 0">${escapeHtml(keyCode)}</div>
+      <p style="color:#94a3b8;font-size:13px">Контакт клієнта: ${escapeHtml(existing?.tg_username || '—')}</p>
+    </body>`
+  );
+}
+
+async function handleAdminPanel(request, url, env) {
+  const secret = env.ADMIN_SECRET || env.TELEGRAM_BOT_TOKEN || '';
+  const token = url.searchParams.get('token') || '';
+  if (!secret || token !== secret) {
+    return htmlRes('<h2>⛔ Доступ заборонено</h2>', 403);
+  }
+
+  let notice = '';
+  if (request.method === 'POST') {
+    const form = await request.formData();
+    const act = String(form.get('act') || '');
+    if (act === 'save_cards') {
+      await setBotConfig(env, 'card_1', String(form.get('card_1') || '').trim());
+      await setBotConfig(env, 'card_2', String(form.get('card_2') || '').trim());
+      await setBotConfig(env, 'support_tg', String(form.get('support_tg') || '').trim());
+      notice = '✅ Реквізити обох карток і контакт підтримки збережено!';
+    } else if (act === 'gen_2m' || act === 'gen_1y') {
+      const { keyCode, durationDays } = await issueAccessKey(
+        env,
+        act === 'gen_1y' ? '1y' : '2m',
+        'admin-panel',
+        'manual'
+      );
+      notice = `🔑 Згенеровано ключ на ${durationDays} днів: <b>${escapeHtml(keyCode)}</b>`;
+    }
+  }
+
+  const c1 = await getBotConfig(env, 'card_1', '');
+  const c2 = await getBotConfig(env, 'card_2', '');
+  const sup = await getBotConfig(env, 'support_tg', env.PUBLIC_SUPPORT_TG || '');
+
+  return htmlRes(
+    `<!DOCTYPE html><html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>VIP Кінозал — Адмін-панель</title></head>
+    <body style="background:#08050b;color:#f8fafc;font-family:system-ui,sans-serif;padding:24px;max-width:640px;margin:auto">
+      <h1 style="color:#fbbf24">👑 Адмін-панель VIP Кінозал 18+</h1>
+      ${notice ? `<div style="padding:12px 16px;border-radius:12px;background:#064e3b;border:1px solid #10b981;margin-bottom:18px">${notice}</div>` : ''}
+      <form method="POST" style="display:flex;flex-direction:column;gap:14px;background:#140918;padding:20px;border-radius:16px;border:1px solid #fbbf2440">
+        <input type="hidden" name="act" value="save_cards" />
+        <label><b>💳 Варіант оплати №1 (Картка UA / Monobank / Приват):</b>
+          <input name="card_1" value="${escapeHtml(c1)}" placeholder="5375 4141 .... .... (Ім'я Прізвище)" style="width:100%;box-sizing:border-box;margin-top:6px;padding:10px;border-radius:10px;border:1px solid #475569;background:#09050e;color:#fff" />
+        </label>
+        <label><b>💳 Варіант оплати №2 (Друга / Міжнародна картка):</b>
+          <input name="card_2" value="${escapeHtml(c2)}" placeholder="4149 4991 .... .... або IBAN / PayPal" style="width:100%;box-sizing:border-box;margin-top:6px;padding:10px;border-radius:10px;border:1px solid #475569;background:#09050e;color:#fff" />
+        </label>
+        <label><b>💬 Публічний контакт / окремий Telegram-нік підтримки (необов'язково, НЕ особистий бот):</b>
+          <input name="support_tg" value="${escapeHtml(sup)}" placeholder="https://t.me/your_support_nick" style="width:100%;box-sizing:border-box;margin-top:6px;padding:10px;border-radius:10px;border:1px solid #475569;background:#09050e;color:#fff" />
+        </label>
+        <button type="submit" style="padding:12px;border-radius:12px;border:none;background:#f59e0b;color:#000;font-weight:900;cursor:pointer">Зберегти реквізити</button>
+      </form>
+      <div style="display:flex;gap:12px;margin-top:18px;flex-wrap:wrap">
+        <form method="POST"><input type="hidden" name="act" value="gen_2m" /><button type="submit" style="padding:12px 18px;border-radius:12px;border:none;background:#7c3aed;color:#fff;font-weight:800;cursor:pointer">🔑 Згенерувати ключ 2 міс ($10)</button></form>
+        <form method="POST"><input type="hidden" name="act" value="gen_1y" /><button type="submit" style="padding:12px 18px;border-radius:12px;border:none;background:#be123c;color:#fff;font-weight:800;cursor:pointer">👑 Згенерувати ключ 1 рік ($50)</button></form>
+      </div>
+    </body></html>`
+  );
 }
 
 // ─────────────────────── DIRECT 18+ FULL-LENGTH CATALOG & STREAM EXTRACTOR ───────────────────────
@@ -232,7 +440,7 @@ function mapEpornerVideo(v, isAnimation = false) {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean)
-    .slice(0, 4);
+    .slice(0, 3);
 
   return {
     id: `vip-ep-${v.id}`,
@@ -259,7 +467,7 @@ function mapEpornerVideo(v, isAnimation = false) {
 async function fetchEpornerFullMovies({ query = '', genre = 'all', page = 1, order = 'top-weekly' }) {
   try {
     const isAnim = genre === 'hentai' || genre === 'animation3d';
-    const minLengthSec = isAnim ? 1100 : 2400;
+    const minLengthSec = isAnim ? 600 : 2400;
     const q = query.trim()
       ? isAnim
         ? `${query.trim()} hentai`
@@ -342,7 +550,7 @@ async function fetchRedTubeFullMovies({ query = '', genre = 'all', page = 1, ord
       if (mins < minMinutes) continue;
       const title = String(v.title || 'Feature Film').trim();
       const rawTags = Array.isArray(v.tags) ? v.tags.map((t) => t.tag_name).filter(Boolean).slice(0, 3) : [];
-      const ratingNum = Math.min(9.9, Math.max(7.1, (Number(v.rating || 78) / 10)));
+      const ratingNum = Math.min(9.9, Math.max(7.1, Number(v.rating || 78) / 10));
       const yearMatch = String(v.publish_date || '').match(/(\d{4})/);
       const year = yearMatch ? parseInt(yearMatch[1], 10) : 2024;
       const animFlag = isAnim || /hentai|anime|3d|cartoon/i.test(`${title} ${rawTags.join(' ')}`);
@@ -495,286 +703,6 @@ async function extractDirectStreams(videoId) {
   }
 }
 
-// ─────────────────────── TELEGRAM BOT WEBHOOK ───────────────────────
-
-async function handleTelegramUpdate(update, env) {
-  const adminId = String(env.ADMIN_CHAT_ID || '420594878');
-
-  if (update.callback_query) {
-    const cq = update.callback_query;
-    const chatId = String(cq.message?.chat?.id || cq.from?.id);
-    const data = String(cq.data || '');
-
-    // Answer callback spinner immediately
-    await tgCall(env, 'answerCallbackQuery', { callback_query_id: cq.id });
-
-    if (data.startsWith('plan:')) {
-      const parts = data.split(':');
-      const planId = parts[1] || '2m';
-      const deviceId = parts[2] || '';
-      const price = planId === '1y' ? '50' : '10';
-      const planTitle = planId === '1y' ? '👑 ROYAL 1 Рік (365 днів)' : '💎 VIP 2 Місяці (60 днів)';
-
-      await tgCall(env, 'sendMessage', {
-        chat_id: chatId,
-        parse_mode: 'HTML',
-        text: [
-          `<b>${planTitle} — $${price}</b>`,
-          '',
-          'Оберіть зручний варіант оплати карткою нижче:',
-        ].join('\n'),
-        reply_markup: {
-          inline_keyboard: [
-            [{ text: '💳 Варіант №1 (Картка UA / Monobank)', callback_data: `pay:card1:${planId}:${deviceId}` }],
-            [{ text: '💳 Варіант №2 (Міжнародна / Альтернативна)', callback_data: `pay:card2:${planId}:${deviceId}` }],
-            [{ text: '⬅️ Назад до тарифів', callback_data: 'menu:plans' }],
-          ],
-        },
-      });
-      return;
-    }
-
-    if (data.startsWith('pay:')) {
-      const [, cardVar, planId, deviceId] = data.split(':');
-      const cardText = await getBotConfig(
-        env,
-        cardVar === 'card2' ? 'card_2' : 'card_1',
-        'Реквізити уточнюйте у адміністратора'
-      );
-      const price = planId === '1y' ? '50' : '10';
-      const planName = planId === '1y' ? '1 Рік ($50)' : '2 Місяці ($10)';
-
-      await tgCall(env, 'sendMessage', {
-        chat_id: chatId,
-        parse_mode: 'HTML',
-        text: [
-          `💳 <b>Реквізити для оплати (${cardVar === 'card2' ? 'Варіант №2' : 'Варіант №1'})</b>`,
-          `📦 Тариф: <b>${planName}</b>`,
-          '',
-          `<code>${cardText}</code>`,
-          '',
-          '📸 <b>Після переказу просто надішліть у цей чат скріншот чека або квитанцію</b> — ви автоматично отримаєте ключ доступу!',
-        ].join('\n'),
-        reply_markup: {
-          inline_keyboard: [
-            [{ text: '✅ Я оплатив(ла) — надіслати заявку', callback_data: `paid:${planId}:${cardVar}:${deviceId || ''}` }],
-          ],
-        },
-      });
-      return;
-    }
-
-    if (data.startsWith('paid:')) {
-      const [, planId, cardVar, deviceId] = data.split(':');
-      const reqId = `REQ-${Date.now().toString(36).toUpperCase()}`;
-      const amount = planId === '1y' ? 50 : 10;
-
-      if (env.DB) {
-        await env.DB.prepare(
-          `INSERT INTO payment_requests
-            (id, tg_user_id, tg_username, tg_first_name, device_id, plan_id, amount_usd, card_variant, status, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`
-        )
-          .bind(
-            reqId,
-            chatId,
-            cq.from?.username || '',
-            cq.from?.first_name || '',
-            deviceId || '',
-            planId,
-            amount,
-            cardVar || 'card1',
-            Date.now(),
-            Date.now()
-          )
-          .run();
-      }
-
-      await tgCall(env, 'sendMessage', {
-        chat_id: chatId,
-        parse_mode: 'HTML',
-        text: `⏳ Заявку <b>#${reqId}</b> створено! Якщо ще не надіслали скрін чека — просто відправте фото сюди в чат. Очікуйте підтвердження.`,
-      });
-
-      await tgCall(env, 'sendMessage', {
-        chat_id: adminId,
-        parse_mode: 'HTML',
-        text: [
-          `🔔 <b>НОВА ЗАЯВКА НА VIP-КІМНАТУ (${reqId})</b>`,
-          `👤 Клієнт: ${cq.from?.first_name || 'User'} (@${cq.from?.username || 'без_ніку'}) [<code>${chatId}</code>]`,
-          `💰 Тариф: <b>${planId === '1y' ? '1 рік ($50)' : '2 місяці ($10)'}</b> (${cardVar})`,
-        ].join('\n'),
-        reply_markup: {
-          inline_keyboard: [
-            [{ text: '✅ Видати ключ 2 міс ($10)', callback_data: `adm_approve:${reqId}:2m:${chatId}` }],
-            [{ text: '👑 Видати ключ 1 рік ($50)', callback_data: `adm_approve:${reqId}:1y:${chatId}` }],
-            [{ text: '❌ Відхилити', callback_data: `adm_reject:${reqId}:${chatId}` }],
-          ],
-        },
-      });
-      return;
-    }
-
-    if (data.startsWith('adm_approve:') && chatId === adminId) {
-      const [, reqId, planId, userChatId] = data.split(':');
-      const { keyCode, durationDays } = await issueAccessKey(env, planId, adminId, reqId);
-      if (env.DB) {
-        await env.DB.prepare(
-          'UPDATE payment_requests SET status = ?, issued_key = ?, updated_at = ? WHERE id = ?'
-        )
-          .bind('approved', keyCode, Date.now(), reqId)
-          .run();
-      }
-
-      await tgCall(env, 'sendMessage', {
-        chat_id: userChatId,
-        parse_mode: 'HTML',
-        text: [
-          '🎉 <b>Оплату підтверджено! Ваш ключ доступу до Velvet Royale 18+:</b>',
-          '',
-          `🔑 <code>${keyCode}</code>`,
-          '',
-          `⏱ Термін дії: <b>${durationDays} днів</b> з моменту першої активації.`,
-          '📲 Скопіюйте ключ і вставте його в кімнаті <b>Velvet Royale 18+</b> у CinemaVault PRO.',
-        ].join('\n'),
-      });
-
-      await tgCall(env, 'sendMessage', {
-        chat_id: adminId,
-        parse_mode: 'HTML',
-        text: `✅ Ключ <code>${keyCode}</code> (${durationDays} дн.) видано клієнту <code>${userChatId}</code>.`,
-      });
-      return;
-    }
-
-    if (data.startsWith('adm_reject:') && chatId === adminId) {
-      const [, reqId, userChatId] = data.split(':');
-      if (env.DB) {
-        await env.DB.prepare('UPDATE payment_requests SET status = ?, updated_at = ? WHERE id = ?')
-          .bind('rejected', Date.now(), reqId)
-          .run();
-      }
-      await tgCall(env, 'sendMessage', {
-        chat_id: userChatId,
-        text: '❌ Оплату за заявкою не підтверджено. Якщо ви здійснили переказ, надішліть скріншот чека ще раз.',
-      });
-      return;
-    }
-
-    if (data === 'menu:plans') {
-      await sendWelcomePlans(env, chatId, '');
-      return;
-    }
-  }
-
-  const msg = update.message;
-  if (!msg) return;
-  const chatId = String(msg.chat?.id);
-  const text = String(msg.text || '').trim();
-
-  // Admin commands
-  if (chatId === adminId) {
-    if (text.startsWith('/setcard1 ')) {
-      const val = text.slice('/setcard1 '.length).trim();
-      await setBotConfig(env, 'card_1', val);
-      await tgCall(env, 'sendMessage', { chat_id: adminId, text: `✅ Варіант картки №1 оновлено:\n${val}` });
-      return;
-    }
-    if (text.startsWith('/setcard2 ')) {
-      const val = text.slice('/setcard2 '.length).trim();
-      await setBotConfig(env, 'card_2', val);
-      await tgCall(env, 'sendMessage', { chat_id: adminId, text: `✅ Варіант картки №2 оновлено:\n${val}` });
-      return;
-    }
-    if (text.startsWith('/gen')) {
-      const is1y = text.includes('365') || text.includes('1y');
-      const { keyCode, durationDays } = await issueAccessKey(env, is1y ? '1y' : '2m', adminId, 'manual');
-      await tgCall(env, 'sendMessage', {
-        chat_id: adminId,
-        parse_mode: 'HTML',
-        text: `🔑 Згенеровано ключ на <b>${durationDays} днів</b>:\n<code>${keyCode}</code>`,
-      });
-      return;
-    }
-    if (text.startsWith('/revoke ')) {
-      const k = text.slice('/revoke '.length).trim().toUpperCase();
-      if (env.DB) {
-        await env.DB.prepare('UPDATE access_keys SET revoked = 1 WHERE key_code = ?').bind(k).run();
-      }
-      await tgCall(env, 'sendMessage', { chat_id: adminId, text: `🚫 Ключ ${k} деактивовано.` });
-      return;
-    }
-    if (text === '/stats' && env.DB) {
-      const total = await env.DB.prepare('SELECT COUNT(*) as c FROM access_keys').first();
-      const active = await env.DB.prepare('SELECT COUNT(*) as c FROM access_keys WHERE activated_at IS NOT NULL AND revoked = 0').first();
-      await tgCall(env, 'sendMessage', {
-        chat_id: adminId,
-        text: `📊 Ключів усього: ${total?.c || 0}\n✅ Активованих: ${active?.c || 0}`,
-      });
-      return;
-    }
-  }
-
-  // User sent a photo/receipt -> forward to Admin with instant approve buttons
-  if (msg.photo && msg.photo.length > 0 && chatId !== adminId) {
-    const fileId = msg.photo[msg.photo.length - 1].file_id;
-    const reqId = `CHK-${Date.now().toString(36).toUpperCase()}`;
-    await tgCall(env, 'sendPhoto', {
-      chat_id: adminId,
-      photo: fileId,
-      parse_mode: 'HTML',
-      caption: `📸 <b>Скріншот оплати (${reqId})</b>\n👤 ${msg.from?.first_name || 'User'} (@${msg.from?.username || 'без_ніку'}) [<code>${chatId}</code>]`,
-      reply_markup: {
-        inline_keyboard: [
-          [{ text: '✅ Видати ключ 2 міс ($10)', callback_data: `adm_approve:${reqId}:2m:${chatId}` }],
-          [{ text: '👑 Видати ключ 1 рік ($50)', callback_data: `adm_approve:${reqId}:1y:${chatId}` }],
-          [{ text: '❌ Відхилити', callback_data: `adm_reject:${reqId}:${chatId}` }],
-        ],
-      },
-    });
-    await tgCall(env, 'sendMessage', {
-      chat_id: chatId,
-      text: '✅ Чек отримано і передано на перевірку! Ключ прийде сюди одразу після підтвердження.',
-    });
-    return;
-  }
-
-  // Default /start
-  const startParam = text.startsWith('/start ') ? text.slice(7).trim() : '';
-  await sendWelcomePlans(env, chatId, startParam);
-}
-
-async function sendWelcomePlans(env, chatId, startParam) {
-  let deviceId = '';
-  if (startParam.includes('plan_1y')) {
-    deviceId = startParam.split('_').slice(2).join('_');
-  } else if (startParam.includes('plan_2m')) {
-    deviceId = startParam.split('_').slice(2).join('_');
-  }
-
-  await tgCall(env, 'sendMessage', {
-    chat_id: chatId,
-    parse_mode: 'HTML',
-    text: [
-      '👑 <b>Ласкаво просимо до Velvet Royale 18+ (CinemaVault PRO)</b>',
-      '',
-      'Закритий VIP-кінозал преміум-класу:',
-      '• 🎬 Повні студійні фільми 4K / 1080p (ніяких уривків)',
-      '• ⛩️ Анімація & Хентай 18+',
-      '• 🔥 Щоденні новинки та пошук по базі',
-      '• ⚡ Прямі швидкі потоки без реклами',
-      '',
-      'Оберіть тариф для отримання ключа доступу:',
-    ].join('\n'),
-    reply_markup: {
-      inline_keyboard: [
-        [{ text: '💎 2 місяці — $10 (60 днів)', callback_data: `plan:2m:${deviceId}` }],
-        [{ text: '👑 1 рік — $50 (365 днів • Вигідно)', callback_data: `plan:1y:${deviceId}` }],
-      ],
-    },
-  });
-}
-
 // ─────────────────────── MAIN WORKER ROUTER ───────────────────────
 
 export default {
@@ -786,23 +714,54 @@ export default {
 
       const url = new URL(request.url);
       const path = url.pathname;
+      const originUrl = `${url.protocol}//${url.host}`;
 
       if (path === '/health' || path === '/') {
-        return jsonRes({ ok: true, service: 'CinemaVault Velvet Royale Hub' });
+        return jsonRes({ ok: true, service: 'CinemaVault VIP Кінозал Hub' });
       }
 
       if (path === '/api/vip/config' && request.method === 'GET') {
         const card1 = await getBotConfig(env, 'card_1', '');
         const card2 = await getBotConfig(env, 'card_2', '');
+        const supportTelegramUrl = await getBotConfig(env, 'support_tg', env.PUBLIC_SUPPORT_TG || '');
         return jsonRes({
           ok: true,
-          botUsername: env.TELEGRAM_BOT_USERNAME || 'vinegret_content_assistant_bot',
+          card1,
+          card2,
+          supportTelegramUrl,
           plans: [
             { id: '2m', months: 2, days: 60, priceUsd: Number(env.PLAN_2M_PRICE_USD || 10) },
             { id: '1y', months: 12, days: 365, priceUsd: Number(env.PLAN_1Y_PRICE_USD || 50) },
           ],
           hasCardsConfigured: Boolean(card1 && card2),
         });
+      }
+
+      if (path === '/api/vip/request-key' && request.method === 'POST') {
+        return handleCreatePaymentRequest(request, env, originUrl);
+      }
+
+      if (path === '/api/vip/request-status' && request.method === 'GET') {
+        const id = url.searchParams.get('id') || '';
+        if (!id || !env.DB) return jsonRes({ ok: false, status: 'not_found' }, 404);
+        const row = await env.DB.prepare('SELECT status, issued_key, plan_id FROM payment_requests WHERE id = ?')
+          .bind(id)
+          .first();
+        if (!row) return jsonRes({ ok: false, status: 'not_found' }, 404);
+        return jsonRes({
+          ok: true,
+          status: row.status,
+          issuedKey: row.issued_key || null,
+          planId: row.plan_id,
+        });
+      }
+
+      if (path === '/admin/action' && request.method === 'GET') {
+        return handleAdminAction(url, env);
+      }
+
+      if (path === '/admin/panel') {
+        return handleAdminPanel(request, url, env);
       }
 
       if (path === '/api/vip/activate' && request.method === 'POST') {
@@ -834,14 +793,6 @@ export default {
         if (!id) return jsonRes({ ok: false, error: 'Missing id' }, 400);
         const data = await extractDirectStreams(id);
         return jsonRes(data);
-      }
-
-      if (path === '/telegram/webhook' && request.method === 'POST') {
-        const update = await request.json().catch(() => null);
-        if (update) {
-          await handleTelegramUpdate(update, env);
-        }
-        return jsonRes({ ok: true });
       }
 
       return jsonRes({ ok: false, error: 'Not found' }, 404);

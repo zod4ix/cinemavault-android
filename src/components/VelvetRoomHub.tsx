@@ -147,11 +147,11 @@ export const VelvetRoomHub: React.FC<VelvetRoomHubProps> = ({
               </div>
               <div className="min-w-0">
                 <h1 className="text-base sm:text-xl font-black text-transparent bg-clip-text bg-gradient-to-r from-amber-200 via-yellow-400 to-rose-300 truncate">
-                  Velvet Royale 18+
+                  VIP Кінозал 18+
                 </h1>
                 <p className="text-[11px] text-amber-300/85 font-semibold truncate">
                   {session.isPerpetual
-                    ? '👑 ROYAL MASTER • Вічний VIP-доступ'
+                    ? '👑 VIP MASTER • Вічний доступ'
                     : `${session.planLabel} • Залишилось ${session.daysRemaining} дн.`}
                 </p>
               </div>
@@ -212,7 +212,7 @@ export const VelvetRoomHub: React.FC<VelvetRoomHubProps> = ({
               <div className="md:col-span-7 p-5 sm:p-8 space-y-3 z-10">
                 <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-400/20 border border-amber-400/40 text-amber-300 text-[11px] font-black uppercase tracking-wider">
                   <Flame className="w-3.5 h-3.5 text-rose-400" />
-                  <span>Вибір Velvet Casino • Повна картина</span>
+                  <span>Вибір VIP Кінозалу • Повна картина</span>
                 </div>
                 <h2 className="text-xl sm:text-3xl font-black text-white leading-tight line-clamp-2">
                   {heroItem.title}
@@ -307,7 +307,7 @@ export const VelvetRoomHub: React.FC<VelvetRoomHubProps> = ({
           <div className="py-20 flex flex-col items-center justify-center gap-3 text-amber-300">
             <Loader2 className="w-10 h-10 animate-spin" />
             <p className="text-xs sm:text-sm font-semibold">
-              Завантажуємо повнометражні картини Velvet Royale...
+              Завантажуємо повнометражні картини VIP Кінозалу...
             </p>
           </div>
         ) : items.length === 0 ? (
@@ -421,7 +421,7 @@ export const VelvetRoomHub: React.FC<VelvetRoomHubProps> = ({
               </button>
               <div className="absolute bottom-3 left-4 right-4 space-y-1">
                 <div className="flex items-center gap-2 text-xs text-amber-300 font-bold">
-                  <span>👑 Velvet Royale 18+</span>
+                  <span>👑 VIP Кінозал 18+</span>
                   <span>•</span>
                   <span>{selectedItem.duration} хв</span>
                   <span>•</span>

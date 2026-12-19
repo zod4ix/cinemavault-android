@@ -215,7 +215,7 @@ const uk = {
   actorsRowTitle: 'Зірки кіно та актори',
   actorsRowBadge: 'Фільмографія в 1 клік',
   actorFilmography: 'Фільми з участю актора',
-  velvetRoomBtn: 'Velvet Royale 18+',
+  velvetRoomBtn: 'VIP Кінозал 18+',
   velvetRoomShort: 'VIP 18+',
 };
 
@@ -415,7 +415,7 @@ const en: Dict = {
   actorsRowTitle: 'Movie Stars & Actors',
   actorsRowBadge: '1-Click Filmography',
   actorFilmography: 'Movies starring actor',
-  velvetRoomBtn: 'Velvet Royale 18+',
+  velvetRoomBtn: 'VIP Cinema Hall 18+',
   velvetRoomShort: 'VIP 18+',
 };
 
@@ -612,7 +612,7 @@ const ru: Dict = {
   actorsRowTitle: 'Звёзды кино и актёры',
   actorsRowBadge: 'Фильмография в 1 клик',
   actorFilmography: 'Фильмы с участием актёра',
-  velvetRoomBtn: 'Velvet Royale 18+',
+  velvetRoomBtn: 'VIP Кинозал 18+',
   velvetRoomShort: 'VIP 18+',
 };
 

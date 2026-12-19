@@ -1115,22 +1115,22 @@ const MainAppContent: React.FC = () => {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-gradient-to-r from-amber-500 to-rose-600 text-white flex items-center gap-1">
                       <Crown className="w-3 h-3" />
-                      VELVET ROYALE 18+
+                      VIP КІНОЗАЛ 18+
                     </span>
                     <span className="text-xs font-extrabold text-amber-300">
-                      👑 Закритий VIP-кінозал • Повні картини 4K/HD • Анімація 18+ • Прямі потоки
+                      👑 Закритий VIP Кінозал • Повні картини 4K/HD • Анімація 18+ • Прямі потоки
                     </span>
                   </div>
                   <h3 className="text-sm sm:text-lg font-black text-white group-hover:text-amber-200 transition-colors">
                     {velvetSession
-                      ? `Вхід відкрито (${velvetSession.isPerpetual ? 'Вічний VIP' : `залишилось ${velvetSession.daysRemaining} дн.`}) — перейти в приватну кімнату`
-                      : 'Приватна VIP-кімната: повнометражні 18+ картини, новинки, мультики та пошук по базі (2 міс. $10 / рік $50)'}
+                      ? `Вхід відкрито (${velvetSession.isPerpetual ? 'Вічний VIP' : `залишилось ${velvetSession.daysRemaining} дн.`}) — перейти в VIP Кінозал`
+                      : 'Приватний VIP Кінозал: повнометражні 18+ картини, новинки, мультики та пошук по базі (2 міс. $10 / рік $50)'}
                   </h3>
                 </div>
 
                 <div className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 group-hover:from-amber-400 group-hover:to-yellow-400 text-slate-950 font-black text-xs sm:text-sm flex items-center gap-2 shrink-0 self-start sm:self-center shadow-lg shadow-amber-500/25">
                   <Crown className="w-4 h-4" />
-                  <span>{velvetSession ? 'Увійти в Velvet Royale' : 'Відкрити доступ VIP'}</span>
+                  <span>{velvetSession ? 'Увійти в VIP Кінозал' : 'Відкрити VIP Кінозал'}</span>
                 </div>
               </div>
             </div>
