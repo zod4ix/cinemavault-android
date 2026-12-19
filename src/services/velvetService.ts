@@ -4,6 +4,7 @@ import { createPosterFallback, httpGetJson } from './tmdb';
 import { magnetFor } from './torrent';
 
 const MASTER_KEY_SHA256 = '8e7f2726d07f30b311eff188461a5efc1abfca34944186244eb5d25d0a87dc6e';
+const FRIEND_TEST_KEY_SHA256 = '751bee34db35b449b713670575844fe1189462bf13d30476d4f3360fe46c56ed';
 const VIP_SESSION_KEY = 'cv_velvet_vip_session_v1';
 const VIP_WORKER_URL_KEY = 'cv_velvet_worker_url_v1';
 const VIP_DEVICE_ID_KEY = 'cv_velvet_device_id_v1';
@@ -221,13 +222,14 @@ export async function activateVelvetKey(
   const key = rawKey.trim();
   if (!key) return { ok: false, error: 'Введіть ключ доступу.' };
 
-  // 1. Verify Owner Perpetual Master Key via SHA-256
+  // 1. Verify Owner Perpetual Master Key & Friend Test Key via SHA-256
   const hash = await computeSha256Hex(key);
-  if (hash === MASTER_KEY_SHA256) {
+  if (hash === MASTER_KEY_SHA256 || hash === FRIEND_TEST_KEY_SHA256) {
+    const isFriend = hash === FRIEND_TEST_KEY_SHA256;
     const session: VelvetVipSession = {
       key,
       planId: 'master',
-      planLabel: 'ROYAL MASTER • Вічний доступ',
+      planLabel: isFriend ? 'VIP FRIEND • Тестовий доступ' : 'ROYAL MASTER • Вічний доступ',
       isPerpetual: true,
       expiresAt: null,
       daysRemaining: 99999,

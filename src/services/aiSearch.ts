@@ -14,19 +14,23 @@ export interface AiMovieSuggestion {
   localTitle: string;
   year?: number;
   mediaType?: 'movie' | 'tv' | 'anime' | 'cartoon';
+  reason?: string;
+  castHighlight?: string;
+  filmingFacts?: string;
 }
 
 export interface AiPlotSearchResult {
+  queryIntent?: string;
   suggestions: AiMovieSuggestion[];
   summary: string;
+  filmingDeepDive?: string;
+  featuredActors?: string[];
+  followUpQueries?: string[];
 }
 
 const AI_CONFIG_KEY = 'cv_ai_search_config_v1';
 
 const GROQ_PREFERRED_MODELS = [
-  'qwen/qwen3-32b',
-  'qwen/qwen3.8-27b',
-  'qwen-qwq-32b',
   'llama-3.3-70b-versatile',
   'meta-llama/llama-4-scout-17b-16e-instruct',
   'meta-llama/llama-4-maverick-17b-128e-instruct',
@@ -34,6 +38,9 @@ const GROQ_PREFERRED_MODELS = [
   'openai/gpt-oss-120b',
   'openai/gpt-oss-20b',
   'gemma2-9b-it',
+  'qwen/qwen3-32b',
+  'qwen/qwen3.8-27b',
+  'qwen-qwq-32b',
 ];
 
 const GEMINI_PREFERRED_MODELS = [
@@ -69,15 +76,18 @@ export function getAiSearchConfig(): AiSearchConfig {
     const raw = localStorage.getItem(AI_CONFIG_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
+      const apiKey = typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '';
+      const inferred = apiKey ? detectProviderFromKey(apiKey) : null;
       const validProvider: AiProvider =
         parsed.provider === 'groq' ||
         parsed.provider === 'openrouter' ||
-        parsed.provider === 'openai'
+        parsed.provider === 'openai' ||
+        parsed.provider === 'gemini'
           ? parsed.provider
-          : 'gemini';
+          : inferred || 'groq';
       return {
         provider: validProvider,
-        apiKey: typeof parsed.apiKey === 'string' ? parsed.apiKey.trim() : '',
+        apiKey,
         model: typeof parsed.model === 'string' ? parsed.model.trim() : '',
         voiceLang:
           parsed.voiceLang === 'en-US' || parsed.voiceLang === 'ru-RU'
@@ -115,8 +125,16 @@ export function looksLikePlotDescription(query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return false;
   const words = q.split(/\s+/).filter(Boolean);
-  if (words.length >= 5) return true;
-  return /\b(фільм про|серіал про|мультик про|мультфільм про|де хлопець|де дівчина|про те як|як називається|назва фільму|movie about|film about|where a guy|what movie|фильм про|сериал про|мультик про|где парень|как называется)\b/i.test(
+  if (words.length >= 4) return true;
+  if (
+    words.length >= 3 &&
+    /(фільм|фільми|фільмів|кіно|серіал|серіали|мультик|мультики|мультфільм|аніме|актор|актори|знімав|режисер|схож|порекомендуй|порадь|кращ|цікав|про\s|з\s|movie|film|series|about|with|starring|actor|best|recommend|фильм|фильмы|кино|сериал|мультфильм|аниме|актер|снимал|порекомендуй|лучш|похож|про\s|с\s)/i.test(
+      q
+    )
+  ) {
+    return true;
+  }
+  return /\b(фільм про|фільми з|фільми про|кіно з|кіно про|серіал про|серіали з|мультик про|мультфільм про|де хлопець|де дівчина|про те як|як називається|назва фільму|порекомендуй|що подивитись|що подивитися|хто знімався|як знімали|movie about|film about|movies with|where a guy|what movie|фильм про|фильмы с|фильмы про|кино с|сериал про|мультик про|где парень|как называется)\b/i.test(
     q
   );
 }
@@ -134,7 +152,7 @@ async function discoverGroqChatModels(key: string): Promise<string[]> {
           .filter(
             (id: string) =>
               id &&
-              !/whisper|guard|tts|safeguard|orpheus|playai|embedding|moderation/i.test(id)
+              !/whisper|guard|tts|safeguard|orpheus|playai|embedding|moderation|prompt-guard|allam/i.test(id)
           )
       : [];
     if (ids.length === 0) return GROQ_PREFERRED_MODELS;
@@ -211,9 +229,13 @@ async function callOpenAiCompatibleChat(params: {
     const body: Record<string, any> = {
       model,
       messages: [{ role: 'user', content: params.prompt }],
-      max_tokens: params.maxTokens || 512,
-      temperature: 0.2,
+      max_tokens: params.maxTokens || 2200,
+      temperature: 0.35,
     };
+    if (/qwen\/qwen3/i.test(model)) {
+      // Prevent Qwen3 reasoning models from burning output tokens on <think> blocks during JSON tasks
+      body.reasoning_effort = 'none';
+    }
     if (params.jsonMode) {
       body.response_format = { type: 'json_object' };
     }
@@ -230,8 +252,9 @@ async function callOpenAiCompatibleChat(params: {
 
     if (res.ok) {
       const json = await res.json().catch(() => null);
-      const text = String(json?.choices?.[0]?.message?.content || '').trim();
-      return { ok: true, text, model };
+      const msg = json?.choices?.[0]?.message || {};
+      const text = String(msg?.content || msg?.reasoning || '').trim();
+      if (text) return { ok: true, text, model };
     }
 
     lastStatus = res.status;
@@ -240,8 +263,17 @@ async function callOpenAiCompatibleChat(params: {
 
     // If key itself is invalid (401), stop trying further models
     if (res.status === 401) break;
-    // If json_mode is unsupported by a specific model, retry same model once without json_mode
-    if (params.jsonMode && res.status === 400 && /response_format|json/i.test(lastErr)) {
+    // If json_mode or reasoning_effort is unsupported by a specific model, retry once cleanly
+    if (
+      res.status === 400 &&
+      /response_format|json|reasoning_effort|reasoning/i.test(lastErr)
+    ) {
+      const retryBody: Record<string, any> = {
+        model,
+        messages: [{ role: 'user', content: params.prompt }],
+        max_tokens: params.maxTokens || 2200,
+        temperature: 0.35,
+      };
       const retryRes = await fetch(params.endpoint, {
         method: 'POST',
         headers: {
@@ -249,20 +281,13 @@ async function callOpenAiCompatibleChat(params: {
           Authorization: `Bearer ${params.apiKey}`,
           ...(params.extraHeaders || {}),
         },
-        body: JSON.stringify({
-          model,
-          messages: [{ role: 'user', content: params.prompt }],
-          max_tokens: params.maxTokens || 512,
-          temperature: 0.2,
-        }),
+        body: JSON.stringify(retryBody),
       });
       if (retryRes.ok) {
         const json = await retryRes.json().catch(() => null);
-        return {
-          ok: true,
-          text: String(json?.choices?.[0]?.message?.content || '').trim(),
-          model,
-        };
+        const msg = json?.choices?.[0]?.message || {};
+        const text = String(msg?.content || msg?.reasoning || '').trim();
+        if (text) return { ok: true, text, model };
       }
     }
   }
@@ -407,19 +432,24 @@ export async function testAiConnection(
 }
 
 function parseJsonFromAiText(text: string): any {
-  const cleaned = text
+  let cleaned = String(text || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<think>[\s\S]*$/gi, '')
     .replace(/```json/gi, '')
     .replace(/```/g, '')
     .trim();
-  const match = cleaned.match(/\{[\s\S]*\}/);
-  if (match) {
-    return JSON.parse(match[0]);
+  const firstBrace = cleaned.indexOf('{');
+  const lastBrace = cleaned.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    cleaned = cleaned.slice(firstBrace, lastBrace + 1);
   }
+  cleaned = cleaned.replace(/,\s*([}\]])/g, '$1');
   return JSON.parse(cleaned);
 }
 
 /**
- * Resolves a plot description or vague spoken query into exact movie/series titles using the active AI provider & discovered model.
+ * Resolves any user cinema query (actor filmography, plot description, movie trivia, genre mood,
+ * or specific movie inquiry) into verified titles + rich behind-the-scenes facts and cast highlights.
  */
 export async function resolveMoviesByDescription(
   description: string,
@@ -433,24 +463,39 @@ export async function resolveMoviesByDescription(
   const uiLangName =
     appLanguage === 'en' ? 'English' : appLanguage === 'ru' ? 'Russian' : 'Ukrainian';
 
-  const prompt = `You are a cinema encyclopedia assistant inside CinemaVault PRO.
-The user described a movie, TV series, cartoon, or anime in Ukrainian, English, or Russian:
+  const prompt = `You are CinemaVault PRO's expert film historian, casting encyclopedia, and smart recommendation engine.
+User request (spoken or typed in Ukrainian, English, or Russian):
 "${description.trim()}"
 
-Identify the most likely matching titles (up to 5).
-Return ONLY valid JSON matching this schema:
+Think carefully about what the user actually wants:
+- If they ask for movies with an actor/director (e.g. "фільми з Бредом Піттом"), return 6 to 8 of their best, iconic, real movies spanning genres, plus key co-stars and fun filming facts.
+- If they ask about a topic or famous film (e.g. "фільм про Титанік"), return the exact iconic film(s) FIRST (e.g. "Titanic" 1997, "A Night to Remember" 1958, "Ghosts of the Abyss" 2003, etc.) plus deeply engaging trivia on how it was filmed, real sets/tanks, practical effects, actors, and awards.
+- If they describe a vague plot, mood, or scene, deduce the exact real films/series/cartoons/anime.
+- NEVER invent fake movie titles or fake years. All "englishTitle" values MUST be the exact official IMDb/TMDB English titles so our catalog finds them 100% of the time!
+
+Write all text fields ("queryIntent", "summary", "filmingDeepDive", "localTitle", "reason", "castHighlight", "filmingFacts", "followUpQueries") in ${uiLangName}.
+For "featuredActors", provide 3-6 real actor or director names in English (e.g. "Brad Pitt", "Leonardo DiCaprio", "James Cameron") so we can link their filmographies.
+
+Return ONLY valid raw JSON (no markdown fences, no commentary outside JSON):
 {
-  "summary": "Short 1-sentence answer in ${uiLangName} naming the best match",
+  "queryIntent": "Short 3-6 word headline of what was found",
+  "summary": "Engaging 2-3 sentence answer directly addressing the request",
+  "filmingDeepDive": "Rich 4-6 sentence story with fascinating behind-the-scenes details: how key scenes were shot, real vs CGI effects, casting stories, director facts, records or awards",
+  "featuredActors": ["Actor One", "Actor Two", "Director Name"],
+  "followUpQueries": ["Short related query 1", "Short related query 2", "Short related query 3"],
   "suggestions": [
     {
-      "englishTitle": "Exact official English title",
+      "englishTitle": "Exact official IMDb English title",
       "localTitle": "Official title in ${uiLangName}",
-      "year": 2010,
-      "mediaType": "movie"
+      "year": 1999,
+      "mediaType": "movie",
+      "reason": "1 concise sentence explaining why this title matches the user's request",
+      "castHighlight": "Key actors & characters (e.g. Brad Pitt, Edward Norton)",
+      "filmingFacts": "1 fascinating behind-the-scenes filming fact about this movie"
     }
   ]
 }
-Where mediaType is one of: "movie", "tv", "cartoon", "anime".`;
+Where mediaType is strictly one of: "movie", "tv", "cartoon", "anime". Return 6 to 8 high-confidence suggestions.`;
 
   let rawText = '';
 
@@ -471,7 +516,8 @@ Where mediaType is one of: "movie", "tv", "cartoon", "anime".`;
           body: JSON.stringify({
             contents: [{ parts: [{ text: prompt }] }],
             generationConfig: {
-              temperature: 0.2,
+              temperature: 0.35,
+              maxOutputTokens: 2400,
               responseMimeType: 'application/json',
             },
           }),
@@ -494,7 +540,7 @@ Where mediaType is one of: "movie", "tv", "cartoon", "anime".`;
       apiKey: cfg.apiKey,
       models,
       prompt,
-      maxTokens: 700,
+      maxTokens: 2400,
       jsonMode: true,
     });
     if (!res.ok) throw new Error(res.error || 'Groq API error');
@@ -507,7 +553,7 @@ Where mediaType is one of: "movie", "tv", "cartoon", "anime".`;
       apiKey: cfg.apiKey,
       models,
       prompt,
-      maxTokens: 700,
+      maxTokens: 2400,
       jsonMode: true,
       extraHeaders: {
         'HTTP-Referer': 'https://vinegret.net',
@@ -524,7 +570,7 @@ Where mediaType is one of: "movie", "tv", "cartoon", "anime".`;
       apiKey: cfg.apiKey,
       models,
       prompt,
-      maxTokens: 700,
+      maxTokens: 2400,
       jsonMode: true,
     });
     if (!res.ok) throw new Error(res.error || 'OpenAI API error');
@@ -532,16 +578,53 @@ Where mediaType is one of: "movie", "tv", "cartoon", "anime".`;
     if (res.model !== cfg.model) saveAiSearchConfig({ model: res.model });
   }
 
-  const parsed = parseJsonFromAiText(rawText);
+  let parsed: any = null;
+  try {
+    parsed = parseJsonFromAiText(rawText);
+  } catch {
+    // Graceful text fallback if a model answered in plain text instead of strict JSON
+    const cleanText = String(rawText || '')
+      .replace(/<think>[\s\S]*?<\/think>/gi, '')
+      .trim();
+    return {
+      queryIntent: description.trim(),
+      summary: cleanText.slice(0, 500) || `Результати за запитом «${description.trim()}»`,
+      filmingDeepDive: cleanText.length > 160 ? cleanText : '',
+      featuredActors: [],
+      followUpQueries: [],
+      suggestions: [{ englishTitle: description.trim(), localTitle: description.trim() }],
+    };
+  }
+
   const suggestions: AiMovieSuggestion[] = Array.isArray(parsed?.suggestions)
     ? parsed.suggestions
         .filter((s: any) => s && (s.englishTitle || s.localTitle))
-        .slice(0, 5)
+        .slice(0, 8)
+        .map((s: any) => ({
+          englishTitle: String(s.englishTitle || s.localTitle || '').trim(),
+          localTitle: String(s.localTitle || s.englishTitle || '').trim(),
+          year: Number(s.year) > 1900 ? Number(s.year) : undefined,
+          mediaType:
+            s.mediaType === 'tv' || s.mediaType === 'anime' || s.mediaType === 'cartoon'
+              ? s.mediaType
+              : 'movie',
+          reason: String(s.reason || '').trim() || undefined,
+          castHighlight: String(s.castHighlight || '').trim() || undefined,
+          filmingFacts: String(s.filmingFacts || '').trim() || undefined,
+        }))
     : [];
 
   return {
+    queryIntent: String(parsed?.queryIntent || '').trim() || undefined,
     suggestions,
-    summary: String(parsed?.summary || ''),
+    summary: String(parsed?.summary || '').trim(),
+    filmingDeepDive: String(parsed?.filmingDeepDive || '').trim() || undefined,
+    featuredActors: Array.isArray(parsed?.featuredActors)
+      ? parsed.featuredActors.map((a: any) => String(a || '').trim()).filter(Boolean).slice(0, 8)
+      : [],
+    followUpQueries: Array.isArray(parsed?.followUpQueries)
+      ? parsed.followUpQueries.map((q: any) => String(q || '').trim()).filter(Boolean).slice(0, 4)
+      : [],
   };
 }
 

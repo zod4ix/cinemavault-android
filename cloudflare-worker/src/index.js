@@ -8,6 +8,7 @@
  */
 
 const MASTER_KEY_SHA256 = '8e7f2726d07f30b311eff188461a5efc1abfca34944186244eb5d25d0a87dc6e';
+const FRIEND_TEST_KEY_SHA256 = '751bee34db35b449b713670575844fe1189462bf13d30476d4f3360fe46c56ed';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -120,12 +121,13 @@ async function handleActivateOrVerify(request, env, isActivate) {
   }
 
   const hash = await sha256Hex(rawKey);
-  if (hash === MASTER_KEY_SHA256) {
+  if (hash === MASTER_KEY_SHA256 || hash === FRIEND_TEST_KEY_SHA256) {
+    const isFriend = hash === FRIEND_TEST_KEY_SHA256;
     return jsonRes({
       ok: true,
       valid: true,
       planId: 'master',
-      planLabel: 'VIP MASTER • Вічний доступ',
+      planLabel: isFriend ? 'VIP FRIEND • Тестовий доступ' : 'VIP MASTER • Вічний доступ',
       isPerpetual: true,
       daysRemaining: 99999,
       expiresAt: null,

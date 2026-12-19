@@ -94,10 +94,16 @@ export const Header: React.FC<HeaderProps> = ({
     getAiSearchConfig().voiceLang || mapAppLangToSpeechCode(language)
   );
   const [voiceError, setVoiceError] = useState<string>('');
+  const [recordingSeconds, setRecordingSeconds] = useState<number>(0);
   const recognitionRef = useRef<any>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
+  const voiceSilenceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const voiceIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const voiceBufferRef = useRef<string>('');
+  const voiceManualStopRef = useRef<boolean>(false);
+  const voiceCancelledRef = useRef<boolean>(false);
 
   const [draft, setDraft] = useState<string>(searchQuery);
   const commitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -145,6 +151,8 @@ export const Header: React.FC<HeaderProps> = ({
   useEffect(() => {
     return () => {
       if (commitTimer.current) clearTimeout(commitTimer.current);
+      if (voiceSilenceTimerRef.current) clearTimeout(voiceSilenceTimerRef.current);
+      if (voiceIntervalRef.current) clearInterval(voiceIntervalRef.current);
       try {
         recognitionRef.current?.stop?.();
       } catch {}
@@ -161,7 +169,30 @@ export const Header: React.FC<HeaderProps> = ({
     };
   }, []);
 
-  const stopVoiceCapture = () => {
+  const clearVoiceTimers = () => {
+    if (voiceSilenceTimerRef.current) {
+      clearTimeout(voiceSilenceTimerRef.current);
+      voiceSilenceTimerRef.current = null;
+    }
+    if (voiceIntervalRef.current) {
+      clearInterval(voiceIntervalRef.current);
+      voiceIntervalRef.current = null;
+    }
+    setRecordingSeconds(0);
+  };
+
+  const startVoiceTimerDisplay = () => {
+    clearVoiceTimers();
+    setRecordingSeconds(0);
+    voiceIntervalRef.current = setInterval(() => {
+      setRecordingSeconds((s) => s + 1);
+    }, 1000);
+  };
+
+  const stopVoiceCapture = (cancel = false) => {
+    voiceManualStopRef.current = true;
+    voiceCancelledRef.current = cancel;
+    clearVoiceTimers();
     try {
       recognitionRef.current?.stop?.();
     } catch {}
@@ -171,6 +202,13 @@ export const Header: React.FC<HeaderProps> = ({
         mediaRecorderRef.current.stop();
       } catch {}
     }
+    if (cancel) {
+      try {
+        mediaStreamRef.current?.getTracks()?.forEach((tr) => tr.stop());
+      } catch {}
+      mediaStreamRef.current = null;
+      voiceBufferRef.current = '';
+    }
     setIsListening(false);
   };
 
@@ -179,8 +217,11 @@ export const Header: React.FC<HeaderProps> = ({
     if (!clean) return;
     setDraft(clean);
     lastCommitted.current = clean;
-    onSearchChange(clean);
-    onSearchSubmit(clean);
+    if (hasConfiguredAiKey() && onAiSearchSubmit) {
+      onAiSearchSubmit(clean);
+    } else {
+      onSearchSubmit(clean);
+    }
   };
 
   const getAndroidBridge = () => (window as any).AndroidCinemaBridge;
@@ -214,67 +255,115 @@ export const Header: React.FC<HeaderProps> = ({
 
   const startVoiceCapture = async (overrideLang?: 'uk-UA' | 'en-US' | 'ru-RU') => {
     if (isListening) {
-      stopVoiceCapture();
+      stopVoiceCapture(false);
       return;
     }
     const targetLang = overrideLang || voiceLang;
     setVoiceError('');
+    voiceManualStopRef.current = false;
+    voiceCancelledRef.current = false;
+    voiceBufferRef.current = '';
 
-    // Prefer MediaRecorder + AI Whisper/Gemini transcription if AI key is configured and Web Speech is unavailable or user wants AI accuracy
+    const runWebSpeechContinuous = () => {
+      const SpeechRec =
+        (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+      const rec = new SpeechRec();
+      rec.lang = targetLang;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      rec.continuous = true;
+      recognitionRef.current = rec;
+
+      const scheduleSilenceSubmit = () => {
+        if (voiceSilenceTimerRef.current) clearTimeout(voiceSilenceTimerRef.current);
+        voiceSilenceTimerRef.current = setTimeout(() => {
+          const textToSubmit = voiceBufferRef.current.trim();
+          stopVoiceCapture(false);
+          if (textToSubmit) applyRecognizedVoiceText(textToSubmit);
+        }, 3000);
+      };
+
+      rec.onstart = () => {
+        setIsListening(true);
+        startVoiceTimerDisplay();
+      };
+      rec.onresult = (event: any) => {
+        let latestFinal = '';
+        let latestInterim = '';
+        for (let i = 0; i < event.results.length; i++) {
+          const tr = event.results[i][0]?.transcript || '';
+          if (event.results[i].isFinal) {
+            latestFinal += tr + ' ';
+          } else {
+            latestInterim += tr;
+          }
+        }
+        const combined = (latestFinal + latestInterim).trim();
+        if (combined) {
+          voiceBufferRef.current = combined;
+          setDraft(combined);
+          scheduleSilenceSubmit();
+        }
+      };
+      rec.onerror = (ev: any) => {
+        if (ev?.error === 'no-speech' && !voiceManualStopRef.current && voiceBufferRef.current) {
+          // Allow user to pause without erroring out immediately
+          return;
+        }
+        clearVoiceTimers();
+        setIsListening(false);
+        if (ev?.error !== 'aborted' && ev?.error !== 'no-speech' && tryNativeAndroidVoice(targetLang)) {
+          return;
+        }
+        if (ev?.error === 'not-allowed') {
+          setVoiceError('Дозвольте доступ до мікрофона в налаштуваннях пристрою.');
+        } else if (ev?.error !== 'aborted' && ev?.error !== 'no-speech') {
+          setVoiceError('Не вдалося розпізнати голос. Спробуйте ще раз або підключіть ШІ-ключ.');
+        }
+      };
+      rec.onend = () => {
+        // If user paused mid-sentence and engine stopped before 3s timeout, submit only if manually stopped or buffered text is ready after silence
+        if (voiceCancelledRef.current) {
+          clearVoiceTimers();
+          setIsListening(false);
+          recognitionRef.current = null;
+          return;
+        }
+        if (!voiceManualStopRef.current && voiceBufferRef.current) {
+          // Give user another 1.8s in case browser WebSpeech ended early on a breath pause; otherwise submit
+          if (voiceSilenceTimerRef.current) clearTimeout(voiceSilenceTimerRef.current);
+          voiceSilenceTimerRef.current = setTimeout(() => {
+            const txt = voiceBufferRef.current.trim();
+            clearVoiceTimers();
+            setIsListening(false);
+            recognitionRef.current = null;
+            if (txt) applyRecognizedVoiceText(txt);
+          }, 1800);
+          return;
+        }
+        clearVoiceTimers();
+        setIsListening(false);
+        recognitionRef.current = null;
+        if (voiceBufferRef.current.trim()) {
+          applyRecognizedVoiceText(voiceBufferRef.current.trim());
+        }
+      };
+      rec.start();
+    };
+
+    // Prefer MediaRecorder + AI Whisper/Gemini transcription if AI key is configured (waits cleanly until user finishes speaking!)
     const useWebSpeech = isWebSpeechAvailable() && !hasConfiguredAiKey();
 
     if (useWebSpeech) {
       try {
-        const SpeechRec =
-          (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-        const rec = new SpeechRec();
-        rec.lang = targetLang;
-        rec.interimResults = true;
-        rec.maxAlternatives = 1;
-        rec.continuous = false;
-        recognitionRef.current = rec;
-        let finalText = '';
-
-        rec.onstart = () => setIsListening(true);
-        rec.onresult = (event: any) => {
-          let interim = '';
-          for (let i = event.resultIndex; i < event.results.length; i++) {
-            const tr = event.results[i][0]?.transcript || '';
-            if (event.results[i].isFinal) {
-              finalText += tr + ' ';
-            } else {
-              interim += tr;
-            }
-          }
-          const combined = (finalText + interim).trim();
-          if (combined) setDraft(combined);
-        };
-        rec.onerror = (ev: any) => {
-          setIsListening(false);
-          if (ev?.error !== 'aborted' && tryNativeAndroidVoice(targetLang)) {
-            return;
-          }
-          if (ev?.error === 'not-allowed') {
-            setVoiceError('Дозвольте доступ до мікрофона в налаштуваннях пристрою.');
-          } else if (ev?.error !== 'aborted') {
-            setVoiceError('Не вдалося розпізнати голос. Спробуйте ще раз або підключіть ШІ-ключ.');
-          }
-        };
-        rec.onend = () => {
-          setIsListening(false);
-          recognitionRef.current = null;
-          if (finalText.trim()) {
-            applyRecognizedVoiceText(finalText.trim());
-          }
-        };
-        rec.start();
+        runWebSpeechContinuous();
         return;
       } catch {
         // fall through to MediaRecorder / native voice
       }
     }
 
-    // MediaRecorder -> AI audio transcription (or fallback Web Speech / native Android voice)
+    // MediaRecorder -> AI audio transcription (waits across any thinking pauses until user taps "Готово")
     if (hasConfiguredAiKey() && navigator.mediaDevices?.getUserMedia) {
       let stream: MediaStream | null = null;
       try {
@@ -313,9 +402,11 @@ export const Header: React.FC<HeaderProps> = ({
         };
 
         recorder.onstop = async () => {
+          clearVoiceTimers();
           setIsListening(false);
           stream?.getTracks().forEach((tr) => tr.stop());
           mediaStreamRef.current = null;
+          if (voiceCancelledRef.current) return;
           const blob = new Blob(audioChunksRef.current, {
             type: recorder.mimeType || 'audio/webm',
           });
@@ -335,10 +426,12 @@ export const Header: React.FC<HeaderProps> = ({
           }
         };
 
-        recorder.start();
+        recorder.start(250);
         setIsListening(true);
+        startVoiceTimerDisplay();
         return;
       } catch {
+        clearVoiceTimers();
         try {
           stream?.getTracks().forEach((tr) => tr.stop());
         } catch {}
@@ -355,30 +448,7 @@ export const Header: React.FC<HeaderProps> = ({
     // Final fallback: Web Speech even if earlier check wasn't taken
     if (isWebSpeechAvailable()) {
       try {
-        const SpeechRec =
-          (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-        const rec = new SpeechRec();
-        rec.lang = targetLang;
-        rec.interimResults = true;
-        recognitionRef.current = rec;
-        let finalText = '';
-        rec.onstart = () => setIsListening(true);
-        rec.onresult = (event: any) => {
-          let interim = '';
-          for (let i = event.resultIndex; i < event.results.length; i++) {
-            const tr = event.results[i][0]?.transcript || '';
-            if (event.results[i].isFinal) finalText += tr + ' ';
-            else interim += tr;
-          }
-          const combined = (finalText + interim).trim();
-          if (combined) setDraft(combined);
-        };
-        rec.onerror = () => setIsListening(false);
-        rec.onend = () => {
-          setIsListening(false);
-          if (finalText.trim()) applyRecognizedVoiceText(finalText.trim());
-        };
-        rec.start();
+        runWebSpeechContinuous();
         return;
       } catch {}
     }
@@ -391,7 +461,7 @@ export const Header: React.FC<HeaderProps> = ({
     setVoiceLang(next);
     saveAiSearchConfig({ voiceLang: next });
     if (isListening) {
-      stopVoiceCapture();
+      stopVoiceCapture(true);
       setTimeout(() => startVoiceCapture(next), 120);
     }
   };
@@ -462,7 +532,6 @@ export const Header: React.FC<HeaderProps> = ({
     desktopInputRef.current?.blur();
     if (commitTimer.current) clearTimeout(commitTimer.current);
     lastCommitted.current = draft;
-    onSearchChange(draft);
     onSearchSubmit(draft);
   };
 
@@ -691,10 +760,28 @@ export const Header: React.FC<HeaderProps> = ({
                       ? voiceError
                       : isTranscribingVoice
                         ? 'Розпізнаємо голос через ШІ...'
-                        : t('voiceSearchListening')}
+                        : `Говоріть (${recordingSeconds}с) — натисніть «Готово», коли закінчите`}
                   </span>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
+                  {isListening && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => stopVoiceCapture(false)}
+                        className="px-2.5 py-0.5 rounded-lg text-[10px] font-extrabold bg-emerald-600 hover:bg-emerald-500 text-white"
+                      >
+                        ✓ Готово
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => stopVoiceCapture(true)}
+                        className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-white/10 hover:bg-white/20 text-slate-300"
+                      >
+                        Скасувати
+                      </button>
+                    </>
+                  )}
                   {(
                     [
                       { code: 'uk-UA', label: '🇺🇦 УКР' },
@@ -961,10 +1048,22 @@ export const Header: React.FC<HeaderProps> = ({
           </form>
           {(isListening || isTranscribingVoice || voiceError) && (
             <div className="mt-1 p-2 rounded-xl bg-[#111728] border border-purple-500/40 flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
-              <span className="text-slate-200 font-semibold truncate">
-                {voiceError || (isTranscribingVoice ? 'ШІ розпізнає голос...' : t('voiceSearchListening'))}
+              <span className="text-slate-200 font-semibold truncate max-w-[200px] sm:max-w-none">
+                {voiceError ||
+                  (isTranscribingVoice
+                    ? 'ШІ розпізнає голос...'
+                    : `Говоріть (${recordingSeconds}с) • «Готово»`)}
               </span>
               <div className="flex items-center gap-1">
+                {isListening && (
+                  <button
+                    type="button"
+                    onClick={() => stopVoiceCapture(false)}
+                    className="px-2 py-0.5 rounded text-[10px] font-extrabold bg-emerald-600 text-white"
+                  >
+                    ✓ Готово
+                  </button>
+                )}
                 {(['uk-UA', 'en-US', 'ru-RU'] as const).map((code) => (
                   <button
                     key={code}

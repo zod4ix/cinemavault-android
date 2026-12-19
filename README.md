@@ -1,12 +1,12 @@
-# 🎬 CinemaVault PRO v3.7.7 (Smart Multi-Language Audio, App-Language Auto-Sorting & PL/ES Sources)
+# 🎬 CinemaVault PRO v3.8.6 (AI Cinema Encyclopedia, Smooth Voice Search & VIP Кінозал 18+)
 
-> **Автономний мультиплатформний онлайн-кінотеатр та спортивний хаб «для своїх»**: оптимізований під **Smart TV (TCL, Android TV / Google TV / TV-бокси / проєктори)**, пульти дистанційного керування (2D Spatial D-Pad), **пульти-указки (Air Mouse / гіроскоп)**, планшети, смартфони, комп'ютерні миші та клавіатури. Без реклами, з апаратним **Native ExoPlayer (Media3)**, прямим витягуванням `master.m3u8` потоків 1080p, розумним мультимовним вибором озвучки (`uk` / `en` / `pl` / `es` / `ru`), окремим комбайном **🔴 Спорт Live 24/7**, **20+ джерелами (HDRezka, UAKino, VidSrc WTF, VidNest, VidFast PRO, MultiEmbed, VidLink, VidRock)**, регіональними P2P-торрентами (`Torrentio` + `Knaben`), самовідновленням (`Self-Healing Engine`), GitHub Auto-Updater та крос-девайс екосистемою синхронізації в реальному часі.
+> **Автономний мультиплатформний онлайн-кінотеатр та спортивний хаб «для своїх»**: оптимізований під **Smart TV (TCL, Android TV / Google TV / TV-бокси / проєктори)**, пульти дистанційного керування (2D Spatial D-Pad), **пульти-указки (Air Mouse / гіроскоп)**, планшети, смартфони, комп'ютерні миші та клавіатури. Без реклами, з апаратним **Native ExoPlayer (Media3)**, прямим витягуванням `master.m3u8` потоків 1080p, розумною **ШІ-кіноенциклопедією + плавним голосовим пошуком** (Groq, Gemini, OpenRouter, OpenAI), окремим комбайном **🔴 Спорт Live 24/7**, **VIP Кінозалом 18+**, клікабельними фільмографіями акторів, регіональними P2P-торрентами (`Torrentio` + `Knaben`), самовідновленням (`Self-Healing Engine`), GitHub Auto-Updater та крос-девайс екосистемою синхронізації.
 
-## 📲 Завантажити актуальну версію v3.7.7 (Android & Windows)
-- **[Завантажити CinemaVault-PRO-v3.7.7-Windows.exe (Windows 10/11 Інсталятор)](https://github.com/zod4ix/cinemavault-android/releases/download/v3.7.7/CinemaVault-PRO-v3.7.7-Windows.exe)** *(Офіційна збірка v3.7.7 для Windows із плавним автооновленням, брендовим логотипом, прямими HLS потоками та апаратним відтворенням 4K/HLS)*
-- **[Завантажити CinemaVault-PRO-v3.7.7.apk (Android / Smart TV / Проєктори)](https://github.com/zod4ix/cinemavault-android/raw/main/CinemaVault-PRO-v3.7.7.apk)** *(Найновіша актуальна версія v3.7.7 з нативним ExoPlayer Media3 для Smart TV, TCL, проєкторів, планшетів та смартфонів)*
+## 📲 Завантажити актуальну версію v3.8.6 (Android & Windows)
+- **[Завантажити CinemaVault-PRO-v3.8.6-Windows.exe (Windows 10/11 Інсталятор)](https://github.com/zod4ix/cinemavault-android/releases/download/v3.8.6/CinemaVault-PRO-v3.8.6-Windows.exe)** *(Офіційна збірка v3.8.6 для Windows із плавним автооновленням, брендовим логотипом, прямими HLS потоками та апаратним відтворенням 4K/HLS)*
+- **[Завантажити CinemaVault-PRO-v3.8.6.apk (Android / Smart TV / Проєктори)](https://github.com/zod4ix/cinemavault-android/releases/download/v3.8.6/CinemaVault-PRO-v3.8.6.apk)** *(Найновіша актуальна версія v3.8.6 з нативним ExoPlayer Media3 для Smart TV, TCL, проєкторів, планшетів та смартфонів)*
 - **[Офіційний каталог програм Vinegret.net](https://vinegret.net/prostye-poleznye-programmy-dlja-windows/)** *(Корисні програми та утиліти для Windows та Android)*
-- **[Сторінка релізу на GitHub](https://github.com/zod4ix/cinemavault-android/releases/latest)**
+- **[Сторінка релізу v3.8.6 на GitHub](https://github.com/zod4ix/cinemavault-android/releases/tag/v3.8.6)**
 
 ---
 

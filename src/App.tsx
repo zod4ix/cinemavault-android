@@ -15,10 +15,12 @@ import { UpdateModal } from './components/UpdateModal';
 import { ActorsSpotlightSection } from './components/ActorsSpotlightSection';
 import { ActorModal } from './components/ActorModal';
 import { AiSetupModal } from './components/AiSetupModal';
+import { AiResultsModal } from './components/AiResultsModal';
 import { VelvetPaywallModal } from './components/VelvetPaywallModal';
 import { VelvetRoomHub } from './components/VelvetRoomHub';
 import { ActorProfile } from './services/actors';
 import {
+  AiPlotSearchResult,
   hasConfiguredAiKey,
   looksLikePlotDescription,
   resolveMoviesByDescription,
@@ -29,7 +31,12 @@ import {
   verifyCurrentVelvetSession,
 } from './services/velvetService';
 import { tmdbService, CURATED_CATALOG } from './services/tmdb';
-import { searchEverywhere, fetchCatalogPage } from './services/search';
+import {
+  searchEverywhere,
+  fetchCatalogPage,
+  resolveAiSuggestionsToMedia,
+  ResolvedAiSuggestionCard,
+} from './services/search';
 import { isRussianOrSoviet } from './services/contentFilter';
 import { deduplicateMediaItems } from './services/mediaDedupe';
 import { rezkaService } from './services/rezka';
@@ -110,6 +117,19 @@ const MainAppContent: React.FC = () => {
   const [isAuthOpen, setIsAuthOpen] = useState<boolean>(false);
   const [isUpdateOpen, setIsUpdateOpen] = useState<boolean>(false);
   const [isAiSetupOpen, setIsAiSetupOpen] = useState<boolean>(false);
+  const [isAiResultsOpen, setIsAiResultsOpen] = useState<boolean>(false);
+  const [aiResultsState, setAiResultsState] = useState<{
+    query: string;
+    loading: boolean;
+    error?: string;
+    result: AiPlotSearchResult | null;
+    cards: ResolvedAiSuggestionCard[];
+  }>({
+    query: '',
+    loading: false,
+    result: null,
+    cards: [],
+  });
   const [aiSearchBanner, setAiSearchBanner] = useState<{
     loading: boolean;
     summary: string;
@@ -156,10 +176,13 @@ const MainAppContent: React.FC = () => {
   const closeAuthModal = useCallback(() => setIsAuthOpen(false), []);
   const closeUpdateModal = useCallback(() => setIsUpdateOpen(false), []);
   const closeAiSetupModal = useCallback(() => setIsAiSetupOpen(false), []);
+  const closeAiResultsModal = useCallback(() => setIsAiResultsOpen(false), []);
   const closeVelvetPaywall = useCallback(() => setIsVelvetPaywallOpen(false), []);
   const closeActorModal = useCallback(() => setSelectedActor(null), []);
   const closePlayerModal = useCallback(() => setActivePlayback(null), []);
   const latestSearchReqRef = useRef<number>(0);
+  const latestAiReqRef = useRef<number>(0);
+  const skipAutoSearchForRef = useRef<string | null>(null);
   const infiniteSentinelRef = useRef<HTMLDivElement>(null);
   const hasAutoPromptedUpdateRef = useRef<boolean>(false);
 
@@ -257,6 +280,10 @@ const MainAppContent: React.FC = () => {
         setSelectedMedia(null);
         return true;
       }
+      if (isAiResultsOpen) {
+        setIsAiResultsOpen(false);
+        return true;
+      }
       if (isAiSetupOpen) {
         setIsAiSetupOpen(false);
         return true;
@@ -307,6 +334,7 @@ const MainAppContent: React.FC = () => {
     activePlayback,
     selectedActor,
     selectedMedia,
+    isAiResultsOpen,
     isAiSetupOpen,
     isVelvetPaywallOpen,
     isUpdateOpen,
@@ -466,6 +494,11 @@ const MainAppContent: React.FC = () => {
       return;
     }
 
+    if (skipAutoSearchForRef.current === q) {
+      skipAutoSearchForRef.current = null;
+      return;
+    }
+
     const reqId = ++latestSearchReqRef.current;
     setIsSearchingLive(true);
 
@@ -490,41 +523,63 @@ const MainAppContent: React.FC = () => {
         setIsAiSetupOpen(true);
         return;
       }
+      const aiReqId = ++latestAiReqRef.current;
       const reqId = ++latestSearchReqRef.current;
+      skipAutoSearchForRef.current = clean;
+      setSearchQuery(clean);
       setIsSportsActive(false);
       setIsVelvetActive(false);
       setIsFavoritesActive(false);
       setIsSearchingLive(true);
-      setAiSearchBanner({ loading: true, summary: 'ШІ аналізує опис сюжету...' });
+      setIsAiResultsOpen(true);
+      setAiResultsState({
+        query: clean,
+        loading: true,
+        result: null,
+        cards: [],
+      });
+      setAiSearchBanner({ loading: true, summary: 'ШІ аналізує запит та збирає факти...' });
       try {
         const aiRes = await resolveMoviesByDescription(clean, language);
-        if (latestSearchReqRef.current !== reqId) return;
+        if (latestAiReqRef.current !== aiReqId) return;
+
+        const resolved = await resolveAiSuggestionsToMedia(
+          aiRes.suggestions,
+          aiRes.featuredActors || [],
+          {
+            rawQuery: clean,
+            isCurrent: () => latestAiReqRef.current === aiReqId,
+          }
+        );
+        if (latestAiReqRef.current !== aiReqId) return;
+
+        setAiResultsState({
+          query: clean,
+          loading: false,
+          result: aiRes,
+          cards: resolved.cards,
+        });
         setAiSearchBanner({
           loading: false,
-          summary: aiRes.summary || 'Результати ШІ-підбору за описом:',
+          summary: aiRes.summary || 'Результати ШІ-підбору та факти про зйомки готові:',
         });
-        const queries = aiRes.suggestions
-          .map((s) => s.englishTitle || s.localTitle)
-          .filter(Boolean)
-          .slice(0, 4);
-        if (queries.length > 0) {
-          const allLists = await Promise.all(
-            queries.map((titleQ) =>
-              searchEverywhere(titleQ, () => {}, () => latestSearchReqRef.current === reqId).catch(
-                () => []
-              )
-            )
-          );
-          if (latestSearchReqRef.current === reqId) {
-            setSearchResults(deduplicateMediaItems(allLists.flat()));
-          }
+        if (latestSearchReqRef.current === reqId) {
+          setSearchResults(resolved.allMedia);
         }
       } catch (err: any) {
-        if (latestSearchReqRef.current === reqId) {
+        if (latestAiReqRef.current === aiReqId) {
+          const errMsg = err?.message || 'Помилка ШІ-пошуку. Перевірте API ключ.';
+          setAiResultsState({
+            query: clean,
+            loading: false,
+            error: errMsg,
+            result: null,
+            cards: [],
+          });
           setAiSearchBanner({
             loading: false,
             summary: '',
-            error: err?.message || 'Помилка ШІ-пошуку. Перевірте API ключ.',
+            error: errMsg,
           });
         }
       } finally {
@@ -563,9 +618,11 @@ const MainAppContent: React.FC = () => {
       return;
     }
 
+    skipAutoSearchForRef.current = clean;
+    setSearchQuery(clean);
     const reqId = ++latestSearchReqRef.current;
     setIsSearchingLive(true);
-    await searchEverywhere(
+    const found = await searchEverywhere(
       clean,
       (partial) => {
         if (latestSearchReqRef.current === reqId) {
@@ -576,6 +633,10 @@ const MainAppContent: React.FC = () => {
     );
     if (latestSearchReqRef.current === reqId) {
       setIsSearchingLive(false);
+      // 100% fallback: if regular search returned empty and AI key is configured, auto-resolve with AI!
+      if (found.length === 0 && hasConfiguredAiKey()) {
+        await runAiPlotSearch(clean);
+      }
     }
   };
 
@@ -877,13 +938,24 @@ const MainAppContent: React.FC = () => {
                     {aiSearchBanner.error || aiSearchBanner.summary}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setIsAiSetupOpen(true)}
-                  className="text-[11px] font-bold text-amber-300 hover:underline shrink-0"
-                >
-                  Налаштування ШІ
-                </button>
+                <div className="flex items-center gap-2.5 shrink-0">
+                  {aiResultsState.result && (
+                    <button
+                      type="button"
+                      onClick={() => setIsAiResultsOpen(true)}
+                      className="px-3 py-1 rounded-xl bg-purple-600/40 hover:bg-purple-600/60 border border-purple-400/50 text-white text-[11px] font-bold transition-colors"
+                    >
+                      ✨ ШІ-енциклопедія ({aiResultsState.cards.length})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setIsAiSetupOpen(true)}
+                    className="text-[11px] font-bold text-amber-300 hover:underline shrink-0"
+                  >
+                    Налаштування ШІ
+                  </button>
+                </div>
               </div>
             )}
             <FilterBar
@@ -1433,6 +1505,33 @@ const MainAppContent: React.FC = () => {
           if (searchQuery.trim() && looksLikePlotDescription(searchQuery)) {
             runAiPlotSearch(searchQuery.trim());
           }
+        }}
+      />
+
+      <AiResultsModal
+        isOpen={isAiResultsOpen}
+        query={aiResultsState.query}
+        loading={aiResultsState.loading}
+        error={aiResultsState.error}
+        result={aiResultsState.result}
+        cards={aiResultsState.cards}
+        onClose={closeAiResultsModal}
+        onSelectMedia={(media) => {
+          setIsAiResultsOpen(false);
+          setSelectedMedia(media);
+        }}
+        onPlayMedia={(media) => {
+          setIsAiResultsOpen(false);
+          handlePlayMedia(media);
+        }}
+        onSelectActor={(actorName) => {
+          setIsAiResultsOpen(false);
+          setSelectedActor({ name: actorName });
+        }}
+        onRunFollowUp={(q) => runAiPlotSearch(q)}
+        onOpenAiSetup={() => {
+          setIsAiResultsOpen(false);
+          setIsAiSetupOpen(true);
         }}
       />
 
