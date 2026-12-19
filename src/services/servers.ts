@@ -819,176 +819,6 @@ const PROVIDERS: ProviderDef[] = [
         : `https://www.2embed.cc/embed/${id}`;
     },
   },
-
-  // ──────── 4. POLISH CHANNELS (🇵🇱 PL — Multi-Audio / Lektor / Napisy) ────────
-  {
-    id: 'pl-vidsrc-wtf',
-    name: '🇵🇱 PL / Multi • VidSrc WTF Multi-Audio (Lektor / Napisy)',
-    badge: '🇵🇱 PL Multi',
-    langs: ['PL', 'MULTI', 'SUB'],
-    build: (c) =>
-      c.tmdb
-        ? c.series
-          ? `https://vidsrc.wtf/api/2/tv/?id=${c.tmdb}&s=${c.s}&e=${c.e}`
-          : `https://vidsrc.wtf/api/2/movie/?id=${c.tmdb}`
-        : null,
-  },
-  {
-    id: 'pl-vidnest',
-    name: '🇵🇱 PL / Multi • VidNest Alfa HD (Multi-Audio)',
-    badge: '🇵🇱 PL HD',
-    langs: ['PL', 'MULTI', 'SUB'],
-    build: (c) =>
-      c.tmdb
-        ? c.series
-          ? `https://vidnest.fun/tv/${c.tmdb}/${c.s}/${c.e}?server=alfa`
-          : `https://vidnest.fun/movie/${c.tmdb}?server=alfa`
-        : null,
-  },
-  {
-    id: 'pl-multiembed',
-    name: '🇵🇱 PL / Multi • MultiEmbed Global (Multi-Server)',
-    badge: '🇵🇱 Multi',
-    langs: ['PL', 'MULTI'],
-    build: (c) => {
-      const id = c.imdb || (c.tmdb ? String(c.tmdb) : '');
-      if (!id) return null;
-      const tmdbParam = c.imdb ? '' : '&tmdb=1';
-      return c.series
-        ? `https://multiembed.mov/?video_id=${id}${tmdbParam}&s=${c.s}&e=${c.e}`
-        : `https://multiembed.mov/?video_id=${id}${tmdbParam}`;
-    },
-  },
-  {
-    id: 'pl-vidlink',
-    name: '🇵🇱 PL • VidLink Polska 4K (Lektor / Napisy)',
-    badge: '🇵🇱 PL 4K',
-    langs: ['PL', 'SUB'],
-    build: (c) => {
-      const id = anyId(c);
-      if (!id) return null;
-      if (c.series && !c.tmdb) return null;
-      return c.series
-        ? `https://vidlink.pro/tv/${id}/${c.s}/${c.e}?primaryColor=e50914&lang=pl`
-        : `https://vidlink.pro/movie/${id}?primaryColor=e50914&lang=pl`;
-    },
-  },
-  {
-    id: 'pl-vidsrc-su',
-    name: '🇵🇱 PL • VidSrc Polska HD',
-    badge: '🇵🇱 PL HD',
-    langs: ['PL', 'SUB'],
-    build: (c) =>
-      c.tmdb
-        ? c.series
-          ? `https://vidsrc.su/embed/tv/${c.tmdb}/${c.s}/${c.e}?lang=pl`
-          : `https://vidsrc.su/embed/movie/${c.tmdb}?lang=pl`
-        : null,
-  },
-  {
-    id: 'pl-vidsrc-to',
-    name: '🇵🇱 PL • VidSrc TO Polska (Napisy PL)',
-    badge: '🇵🇱 Napisy',
-    langs: ['PL', 'SUB'],
-    build: (c) => {
-      const id = c.imdb || (c.tmdb ? String(c.tmdb) : '');
-      if (!id) return null;
-      return c.series
-        ? `https://vidsrc.to/embed/tv/${id}/${c.s}/${c.e}?sub.lang=pl`
-        : `https://vidsrc.to/embed/movie/${id}?sub.lang=pl`;
-    },
-  },
-
-  // ──────── 5. SPANISH CHANNELS (🇪🇸 ES — Latino / Castellano / Multi-Audio) ────────
-  {
-    id: 'es-vidsrc-wtf',
-    name: '🇪🇸 ES / Multi • VidSrc WTF Multi-Audio (Latino / Castellano)',
-    badge: '🇪🇸 ES Multi',
-    langs: ['ES', 'MULTI', 'SUB'],
-    build: (c) =>
-      c.tmdb
-        ? c.series
-          ? `https://vidsrc.wtf/api/3/tv/?id=${c.tmdb}&s=${c.s}&e=${c.e}`
-          : `https://vidsrc.wtf/api/3/movie/?id=${c.tmdb}`
-        : null,
-  },
-  {
-    id: 'es-vidfast',
-    name: '🇪🇸 ES / Multi • VidFast PRO HD (Audio Latino / ES)',
-    badge: '🇪🇸 ES PRO',
-    langs: ['ES', 'MULTI', 'SUB'],
-    build: (c) =>
-      c.tmdb
-        ? c.series
-          ? `https://vidfast.pro/tv/${c.tmdb}/${c.s}/${c.e}?autoPlay=true&theme=e50914&lang=es`
-          : `https://vidfast.pro/movie/${c.tmdb}?autoPlay=true&theme=e50914&lang=es`
-        : null,
-  },
-  {
-    id: 'es-vidnest',
-    name: '🇪🇸 ES / Multi • VidNest Gama HD (Latino / Castellano)',
-    badge: '🇪🇸 ES HD',
-    langs: ['ES', 'MULTI', 'SUB'],
-    build: (c) =>
-      c.tmdb
-        ? c.series
-          ? `https://vidnest.fun/tv/${c.tmdb}/${c.s}/${c.e}?server=gama`
-          : `https://vidnest.fun/movie/${c.tmdb}?server=gama`
-        : null,
-  },
-  {
-    id: 'es-multiembed',
-    name: '🇪🇸 ES / Multi • MultiEmbed Global (Multi-Server)',
-    badge: '🇪🇸 Multi',
-    langs: ['ES', 'MULTI'],
-    build: (c) => {
-      const id = c.imdb || (c.tmdb ? String(c.tmdb) : '');
-      if (!id) return null;
-      const tmdbParam = c.imdb ? '' : '&tmdb=1';
-      return c.series
-        ? `https://multiembed.mov/?video_id=${id}${tmdbParam}&s=${c.s}&e=${c.e}`
-        : `https://multiembed.mov/?video_id=${id}${tmdbParam}`;
-    },
-  },
-  {
-    id: 'es-vidlink',
-    name: '🇪🇸 ES • VidLink Español 4K (Latino / Castellano)',
-    badge: '🇪🇸 ES 4K',
-    langs: ['ES', 'SUB'],
-    build: (c) => {
-      const id = anyId(c);
-      if (!id) return null;
-      if (c.series && !c.tmdb) return null;
-      return c.series
-        ? `https://vidlink.pro/tv/${id}/${c.s}/${c.e}?primaryColor=e50914&lang=es`
-        : `https://vidlink.pro/movie/${id}?primaryColor=e50914&lang=es`;
-    },
-  },
-  {
-    id: 'es-vidsrc-su',
-    name: '🇪🇸 ES • VidSrc Español HD',
-    badge: '🇪🇸 ES HD',
-    langs: ['ES', 'SUB'],
-    build: (c) =>
-      c.tmdb
-        ? c.series
-          ? `https://vidsrc.su/embed/tv/${c.tmdb}/${c.s}/${c.e}?lang=es`
-          : `https://vidsrc.su/embed/movie/${c.tmdb}?lang=es`
-        : null,
-  },
-  {
-    id: 'es-vidsrc-to',
-    name: '🇪🇸 ES • VidSrc TO Español (Sub ES)',
-    badge: '🇪🇸 Sub ES',
-    langs: ['ES', 'SUB'],
-    build: (c) => {
-      const id = c.imdb || (c.tmdb ? String(c.tmdb) : '');
-      if (!id) return null;
-      return c.series
-        ? `https://vidsrc.to/embed/tv/${id}/${c.s}/${c.e}?sub.lang=es`
-        : `https://vidsrc.to/embed/movie/${id}?sub.lang=es`;
-    },
-  },
 ];
 
 export function hierarchyTierForLanguage(
@@ -1005,35 +835,14 @@ export function hierarchyTierForLanguage(
     id === 'vidzee' ||
     id === 'vidrock' ||
     id === '2embed-vip';
-  const isPl = id.startsWith('pl-') || s.langs?.includes('PL');
-  const isEs = id.startsWith('es-') || s.langs?.includes('ES');
 
   if (appLanguage === 'en') {
     if (id === 'vidlink') return 0;
     if (isEn) return 1;
     if (s.langs?.includes('EN')) return 2;
     if (isRezka) return 3;
-    if (isPl || isEs) return 4;
-    if (isUa) return 5;
-    return 6;
-  }
-  if (appLanguage === 'pl') {
-    if (id === 'pl-vidlink' || id === 'pl-vidnest' || id === 'pl-vidsrc-su') return 0;
-    if (isPl && id !== 'pl-vidsrc-wtf' && id !== 'pl-multiembed') return 1;
-    if (isEn) return 2;
-    if (isPl) return 3;
-    if (isEs) return 4;
-    if (isRezka || isUa) return 5;
-    return 6;
-  }
-  if (appLanguage === 'es') {
-    if (id === 'es-vidlink' || id === 'es-vidfast' || id === 'es-vidnest' || id === 'es-vidsrc-su') return 0;
-    if (isEs && id !== 'es-vidsrc-wtf' && id !== 'es-multiembed') return 1;
-    if (isEn) return 2;
-    if (isEs) return 3;
-    if (isPl) return 4;
-    if (isRezka || isUa) return 5;
-    return 6;
+    if (isUa) return 4;
+    return 5;
   }
   if (appLanguage === 'ru') {
     if (id === 'rezka-kinogram' || id === 'rezka-namy') return 0;
@@ -1050,9 +859,7 @@ export function hierarchyTierForLanguage(
   if (isUa) return 2;
   if (s.langs?.includes('UA')) return 3;
   if (isEn) return 4;
-  if (isPl) return 5;
-  if (isEs) return 6;
-  return 7;
+  return 5;
 }
 
 export function buildServers(

@@ -1452,7 +1452,7 @@ export async function resolveViaWikidataDeep(query: string): Promise<WikidataRes
 
   try {
     const isCyrillic = /[а-яіїєґё]/i.test(query);
-    const langsToTry = isCyrillic ? ['uk', 'ru'] : ['en', 'uk', 'pl'];
+    const langsToTry = isCyrillic ? ['uk', 'ru'] : ['en', 'uk', 'ru'];
 
     const entityIds: string[] = [];
 
@@ -1501,7 +1501,7 @@ export async function resolveViaWikidataDeep(query: string): Promise<WikidataRes
 
     if (entityIds.length > 0) {
       const idsParam = entityIds.slice(0, 14).join('|');
-      const detailsUrl = `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${idsParam}&props=labels|descriptions|claims&languages=uk|en|ru|pl|es&format=json&origin=*`;
+      const detailsUrl = `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${idsParam}&props=labels|descriptions|claims&languages=uk|en|ru&format=json&origin=*`;
       const entitiesJson = await httpGetJson(detailsUrl, 5000);
       const entities = entitiesJson?.entities || {};
 
@@ -1523,14 +1523,12 @@ export async function resolveViaWikidataDeep(query: string): Promise<WikidataRes
         const ukLabel = ent.labels?.uk?.value;
         const enLabel = ent.labels?.en?.value;
         const ruLabel = ent.labels?.ru?.value;
-        const plLabel = ent.labels?.pl?.value;
         const cleanTitle = (lbl?: string) =>
           lbl ? lbl.replace(/\s*\((фільм|серіал|мультфільм|аніме|телесеріал|film|TV series|miniseries|movie|филм|фильм|сериал|мультфильм)[^)]*\)/gi, '').trim() : '';
 
         const primaryTitle =
           cleanTitle(ukLabel) ||
           cleanTitle(enLabel) ||
-          cleanTitle(plLabel) ||
           cleanTitle(ruLabel) ||
           query;
         const origTitle = cleanTitle(enLabel) || primaryTitle;
@@ -1560,7 +1558,6 @@ export async function resolveViaWikidataDeep(query: string): Promise<WikidataRes
               cleanTitle(ukLabel),
               cleanTitle(enLabel),
               cleanTitle(ruLabel),
-              cleanTitle(plLabel),
             ].filter(Boolean)
           )
         );

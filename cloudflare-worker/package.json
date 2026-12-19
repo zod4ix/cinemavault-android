@@ -1,0 +1,14 @@
+{
+  "name": "cinemavault-velvet-worker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Cloudflare Worker + D1 + Telegram VIP Bot for CinemaVault PRO Velvet Royale 18+",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:init": "wrangler d1 execute cinemavault-vip --remote --file=./schema.sql"
+  },
+  "devDependencies": {
+    "wrangler": "^3.99.0"
+  }
+}

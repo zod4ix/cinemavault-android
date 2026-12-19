@@ -27,6 +27,8 @@ export interface MediaItem {
   streamUrl?: string;
   trailerYoutubeId?: string;
   externalUrl?: string;
+  isVelvetVip?: boolean;
+  directStreams?: Array<{ label: string; url: string; quality: string }>;
 }
 
 export interface Season {
@@ -50,7 +52,7 @@ export interface Episode {
 export interface AudioTrack {
   id: string | number;
   name: string;
-  language: 'uk' | 'en' | 'pl' | 'es' | 'ru' | 'other';
+  language: 'uk' | 'en' | 'ru' | 'other';
   isDefault?: boolean;
 }
 

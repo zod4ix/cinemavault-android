@@ -7,7 +7,7 @@ const os = require('os');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
-let PKG_VERSION = '3.8.1';
+let PKG_VERSION = '3.8.2';
 try {
   const pkgPath = path.join(__dirname, '..', 'package.json');
   if (fs.existsSync(pkgPath)) {
@@ -80,6 +80,8 @@ const TRUSTED_EXTERNAL_DOMAINS = [
   'paypal.com',
   'monobank.ua',
   'buymeacoffee.com',
+  'aistudio.google.com',
+  'console.groq.com',
 ];
 
 // Network-level AdBlock & Anti-Popunder filter list for streaming balancers & sports embeds
@@ -609,6 +611,104 @@ app.on('open-url', (event, url) => {
  * Ensures YouTube embeds, Kinobox, HDRezka, Ashdi, and root-relative assets
  * (/cinemavault-logo.svg, /kinobox-player.html) always have a valid HTTP origin.
  */
+function proxyHlsRequest(targetStr, refererHeader, proxyOrigin, res, redirectsLeft = 5) {
+  let targetUrl;
+  try {
+    targetUrl = new URL(targetStr);
+  } catch {
+    res.writeHead(400, { 'Access-Control-Allow-Origin': '*' });
+    res.end('Invalid URL');
+    return;
+  }
+  if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') {
+    res.writeHead(400, { 'Access-Control-Allow-Origin': '*' });
+    res.end('Unsupported protocol');
+    return;
+  }
+  const client = targetUrl.protocol === 'https:' ? https : http;
+  const headers = {
+    'User-Agent': CLEAN_USER_AGENT,
+    Accept: '*/*',
+    Referer: refererHeader || `${targetUrl.protocol}//${targetUrl.host}/`,
+  };
+  const upstream = client.request(
+    targetUrl,
+    { method: 'GET', headers, timeout: 12000, rejectUnauthorized: false },
+    (upRes) => {
+      const code = upRes.statusCode || 502;
+      if (code >= 300 && code < 400 && upRes.headers.location && redirectsLeft > 0) {
+        upRes.resume();
+        const nextUrl = new URL(upRes.headers.location, targetUrl).toString();
+        proxyHlsRequest(nextUrl, refererHeader, proxyOrigin, res, redirectsLeft - 1);
+        return;
+      }
+      const ctype = String(upRes.headers['content-type'] || '');
+      const isPlaylist =
+        ctype.includes('mpegurl') ||
+        targetUrl.pathname.toLowerCase().endsWith('.m3u8');
+      if (isPlaylist && code >= 200 && code < 300) {
+        const chunks = [];
+        upRes.on('data', (c) => chunks.push(c));
+        upRes.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          const refEnc = encodeURIComponent(refererHeader || '');
+          const rewritten = text
+            .split(/\r?\n/)
+            .map((line) => {
+              const trimmed = line.trim();
+              if (!trimmed || trimmed.startsWith('#')) {
+                return line.replace(/URI="([^"]+)"/gi, (_m, uri) => {
+                  try {
+                    const abs = new URL(uri, targetUrl).toString();
+                    return `URI="${proxyOrigin}/hls-proxy?url=${encodeURIComponent(abs)}&ref=${refEnc}"`;
+                  } catch {
+                    return `URI="${uri}"`;
+                  }
+                });
+              }
+              try {
+                const abs = new URL(trimmed, targetUrl).toString();
+                return `${proxyOrigin}/hls-proxy?url=${encodeURIComponent(abs)}&ref=${refEnc}`;
+              } catch {
+                return line;
+              }
+            })
+            .join('\n');
+          res.writeHead(200, {
+            'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Headers': '*',
+            'Cache-Control': 'no-cache',
+          });
+          res.end(rewritten);
+        });
+        return;
+      }
+      res.writeHead(code, {
+        'Content-Type': ctype || 'application/octet-stream',
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Headers': '*',
+        'Cache-Control': 'no-cache',
+      });
+      upRes.pipe(res);
+    }
+  );
+  upstream.on('timeout', () => {
+    upstream.destroy();
+    if (!res.headersSent) {
+      res.writeHead(504, { 'Access-Control-Allow-Origin': '*' });
+      res.end('Gateway Timeout');
+    }
+  });
+  upstream.on('error', () => {
+    if (!res.headersSent) {
+      res.writeHead(502, { 'Access-Control-Allow-Origin': '*' });
+      res.end('Bad Gateway');
+    }
+  });
+  upstream.end();
+}
+
 function startLocalStaticServer() {
   return new Promise((resolve) => {
     const distDir = path.join(__dirname, '../dist');
@@ -616,6 +716,24 @@ function startLocalStaticServer() {
       try {
         const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
         let pathname = decodeURIComponent(parsedUrl.pathname);
+
+        if (pathname === '/hls-proxy') {
+          if (req.method === 'OPTIONS') {
+            res.writeHead(204, {
+              'Access-Control-Allow-Origin': '*',
+              'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+              'Access-Control-Allow-Headers': '*',
+            });
+            res.end();
+            return;
+          }
+          const target = parsedUrl.searchParams.get('url') || '';
+          const ref = parsedUrl.searchParams.get('ref') || 'https://vinegret.net/';
+          const proxyOrigin = localServerUrl || `http://${req.headers.host || '127.0.0.1'}`;
+          proxyHlsRequest(target, ref, proxyOrigin, res);
+          return;
+        }
+
         if (pathname === '/' || pathname === '') {
           pathname = '/index.html';
         }
@@ -1527,6 +1645,15 @@ if (!gotTheLock) {
     }
     setupNetworkInterceptors();
     setupIpcHandlers();
+    try {
+      session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+        if (permission === 'media' || permission === 'audioCapture' || permission === 'fullscreen') {
+          callback(true);
+        } else {
+          callback(false);
+        }
+      });
+    } catch {}
     await startLocalStaticServer();
     await createWindow();
     if (!isVerifyLaunch) {

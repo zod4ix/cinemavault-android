@@ -1,7 +1,7 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import type { SupportedLanguage } from '../i18n/translations';
 
-export type TrackLangCode = 'uk' | 'en' | 'pl' | 'es' | 'ru' | 'other';
+export type TrackLangCode = 'uk' | 'en' | 'ru' | 'other';
 
 export interface ExtractedAudioTrack {
   index: number;
@@ -38,17 +38,11 @@ const UKR_VOICE_REGEX =
   /(укр|ukr|\bua\b|uateam|1\+1|2\+2|новий|ictv|стб|тет|суспільн|цікава|незламн|postmodern|le\s?doyen|tak\s?treba|dniprofilm|дніпро|толока|hurtom|гуртом|кінопаб|bambooua|fanvox|незупиняй|бабай|melodic|gwean|двохголос.*укр|дубл.*укр|багатоголос.*укр|озвуч.*укр)/i;
 const EN_VOICE_REGEX =
   /(eng|english|original|оригінал|оригинал|\ben\b)/i;
-const PL_VOICE_REGEX =
-  /(pol|polski|polish|lektor|dubbing\s*pl|napisy\s*pl|\bpl\b)/i;
-const ES_VOICE_REGEX =
-  /(esp|español|espanol|spanish|latino|castellano|\bes\b)/i;
 const RU_VOICE_REGEX =
   /(рус|rus|\bru\b|дублирован|дубляж|lostfilm|hdrezka|red head|jaskier|newstudio|kubik|кубик|пифагор|rhs|tvshows|baibako|alexfilm|сыендук|coldfilm|одноголос)/i;
 
 export function detectTrackLang(name: string): TrackLangCode {
   if (UKR_VOICE_REGEX.test(name)) return 'uk';
-  if (PL_VOICE_REGEX.test(name)) return 'pl';
-  if (ES_VOICE_REGEX.test(name)) return 'es';
   if (EN_VOICE_REGEX.test(name)) return 'en';
   if (RU_VOICE_REGEX.test(name)) return 'ru';
   return 'other';
@@ -62,12 +56,6 @@ export function selectPreferredAudioIndex(
   const target: TrackLangCode = appLanguage;
   const exact = audioTracks.find((t) => t.lang === target);
   if (exact) return exact.index;
-
-  // For Polish/Spanish on RU/UA-heavy mirrors where PL/ES isn't present, prefer Original/English over Russian
-  if (appLanguage === 'pl' || appLanguage === 'es') {
-    const orig = audioTracks.find((t) => t.lang === 'en');
-    if (orig) return orig.index;
-  }
 
   return -1;
 }
@@ -91,9 +79,121 @@ const deadMirrorHosts = new Map<string, number>();
 let fastestMirrorHost: string | null = null;
 
 const STRMFREE_CACHE_TTL_MS = 45 * 1000;
+const STRMFREE_ERR_CACHE_TTL_MS = 8 * 1000;
+const STRMFREE_MIRROR_STORAGE_KEY = 'cv_strmfree_mirror_v1';
+
+export const STRMFREE_MIRRORS = [
+  'https://strmfree.st',
+  'https://strmfree.pk',
+  'https://streamfree.top',
+] as const;
+
+let activeStrmFreeMirror: string | null = null;
+const failedStrmFreeMirrors = new Map<string, number>();
+const STRMFREE_MIRROR_COOLDOWN_MS = 3 * 60 * 1000;
+
+export function getActiveStrmFreeBase(): string {
+  const now = Date.now();
+  if (!activeStrmFreeMirror) {
+    try {
+      const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(STRMFREE_MIRROR_STORAGE_KEY) : null;
+      if (saved && STRMFREE_MIRRORS.includes(saved as any)) {
+        activeStrmFreeMirror = saved;
+      }
+    } catch {}
+  }
+  if (activeStrmFreeMirror) {
+    const failedAt = failedStrmFreeMirrors.get(activeStrmFreeMirror);
+    if (!failedAt || now - failedAt >= STRMFREE_MIRROR_COOLDOWN_MS) {
+      return activeStrmFreeMirror;
+    }
+  }
+  const healthy = STRMFREE_MIRRORS.find((m) => {
+    const failedAt = failedStrmFreeMirrors.get(m);
+    return !failedAt || now - failedAt >= STRMFREE_MIRROR_COOLDOWN_MS;
+  });
+  return healthy || STRMFREE_MIRRORS[0];
+}
+
+function setActiveStrmFreeBase(base: string): void {
+  activeStrmFreeMirror = base;
+  failedStrmFreeMirrors.delete(base);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(STRMFREE_MIRROR_STORAGE_KEY, base);
+    }
+  } catch {}
+}
+
+export function markStrmFreeMirrorFailed(baseOrUrl: string): void {
+  try {
+    const origin = baseOrUrl.startsWith('http') ? new URL(baseOrUrl).origin : baseOrUrl;
+    if (STRMFREE_MIRRORS.includes(origin as any)) {
+      failedStrmFreeMirrors.set(origin, Date.now());
+      if (activeStrmFreeMirror === origin) {
+        activeStrmFreeMirror = null;
+      }
+    }
+  } catch {}
+}
+
+export function isStrmFreeEmbedUrl(url: string): boolean {
+  if (!url) return false;
+  const low = url.toLowerCase();
+  return (
+    low.includes('strmfree.st/embed/') ||
+    low.includes('strmfree.pk/embed/') ||
+    low.includes('streamfree.top/embed/')
+  );
+}
+
+export function rewriteStrmFreeUrlToActiveMirror(url: string): string {
+  if (!url) return url;
+  const active = getActiveStrmFreeBase();
+  return url.replace(/^https?:\/\/(?:strmfree\.st|strmfree\.pk|streamfree\.top)/i, active);
+}
+
+export async function fetchStrmFreeJsonWithFailover<T = any>(
+  path: string,
+  timeoutMs = 2600
+): Promise<{ data: T; base: string } | null> {
+  const preferred = getActiveStrmFreeBase();
+  const now = Date.now();
+  const ordered = [
+    preferred,
+    ...STRMFREE_MIRRORS.filter((m) => m !== preferred),
+  ].sort((a, b) => {
+    const fa = failedStrmFreeMirrors.get(a) || 0;
+    const fb = failedStrmFreeMirrors.get(b) || 0;
+    const aAlive = !fa || now - fa >= STRMFREE_MIRROR_COOLDOWN_MS;
+    const bAlive = !fb || now - fb >= STRMFREE_MIRROR_COOLDOWN_MS;
+    if (aAlive !== bAlive) return aAlive ? -1 : 1;
+    return 0;
+  });
+
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  for (const base of ordered) {
+    const res = await fetchHtmlOrJson(`${base}${cleanPath}`, timeoutMs, {
+      Referer: 'https://vinegret.net/',
+    });
+    if (res.status >= 200 && res.status < 300 && res.text) {
+      try {
+        const parsed = JSON.parse(res.text) as T;
+        setActiveStrmFreeBase(base);
+        return { data: parsed, base };
+      } catch {
+        markStrmFreeMirrorFailed(base);
+      }
+    } else {
+      markStrmFreeMirrorFailed(base);
+    }
+  }
+  return null;
+}
+
 const strmFreeCache = new Map<
   string,
-  { data: { hlsUrl?: string; embedUrl: string } | null; at: number }
+  { data: { hlsUrl?: string; embedUrl: string } | null; at: number; ttl: number }
 >();
 
 const REZKA_MIRROR_HOSTS = [
@@ -685,31 +785,34 @@ export async function resolveStrmFreeLiveStream(
   const cleanKey = streamKey.replace(/(1080p\d*|720p|540p)$/i, '');
 
   const cached = strmFreeCache.get(cleanKey);
-  if (cached && Date.now() - cached.at < STRMFREE_CACHE_TTL_MS) {
+  if (cached && Date.now() - cached.at < cached.ttl) {
     return cached.data;
   }
 
   try {
-    const srcRes = await fetchHtmlOrJson(
-      `https://strmfree.st/api/v1/sources/${encodeURIComponent(cleanKey)}`,
-      2200,
-      { Referer: 'https://vinegret.net/' }
-    );
-    if (srcRes.status !== 200 || !srcRes.text) {
-      strmFreeCache.set(cleanKey, { data: null, at: Date.now() });
+    const srcResp = await fetchStrmFreeJsonWithFailover<{
+      sources?: Array<{ quality?: string; url?: string; live?: boolean }>;
+    }>(`/api/v1/sources/${encodeURIComponent(cleanKey)}`, 2400);
+
+    if (!srcResp) {
+      strmFreeCache.set(cleanKey, {
+        data: null,
+        at: Date.now(),
+        ttl: STRMFREE_ERR_CACHE_TTL_MS,
+      });
       return null;
     }
 
-    const parsed = JSON.parse(srcRes.text);
-    const list: Array<{ quality?: string; url?: string; live?: boolean }> = Array.isArray(
-      parsed?.sources
-    )
-      ? parsed.sources
-      : [];
+    const healthyBase = srcResp.base;
+    const list = Array.isArray(srcResp.data?.sources) ? srcResp.data.sources : [];
 
     const liveSources = list.filter((s) => s && s.live && typeof s.url === 'string' && s.url);
     if (liveSources.length === 0) {
-      strmFreeCache.set(cleanKey, { data: null, at: Date.now() });
+      strmFreeCache.set(cleanKey, {
+        data: null,
+        at: Date.now(),
+        ttl: STRMFREE_CACHE_TTL_MS,
+      });
       return null;
     }
 
@@ -718,16 +821,19 @@ export async function resolveStrmFreeLiveStream(
       liveSources.find((s) => /720|HD/i.test(String(s.quality || s.url))) ||
       liveSources[0];
 
-    const embedUrl = best.url!;
+    const rawEmbedUrl = best.url!;
+    const embedUrl = rawEmbedUrl.startsWith('/')
+      ? `${healthyBase}${rawEmbedUrl}`
+      : rawEmbedUrl.replace(/^https?:\/\/(?:strmfree\.st|strmfree\.pk|streamfree\.top)/i, healthyBase);
     let hlsUrl: string | undefined;
 
     // Extract direct .m3u8 URL to bypass JWPlayer, SwarmCloud P2P, and popunder ads
     try {
       const [pageRes, keyRes] = await Promise.all([
-        fetchHtmlOrJson(embedUrl, 2300, { Referer: 'https://vinegret.net/' }),
+        fetchHtmlOrJson(embedUrl, 2400, { Referer: 'https://vinegret.net/' }),
         fetchHtmlOrJson(
-          `https://strmfree.st/get-stream-key/${encodeURIComponent(cleanKey)}`,
-          2200,
+          `${healthyBase}/get-stream-key/${encodeURIComponent(cleanKey)}`,
+          2300,
           { Referer: 'https://vinegret.net/' }
         ),
       ]);
@@ -750,7 +856,7 @@ export async function resolveStrmFreeLiveStream(
                   : serverName !== 'origin'
                     ? '/live-cdn/'
                     : '/live/';
-              hlsUrl = `https://strmfree.st${prefix}${variant}/index.m3u8?_t=${encodeURIComponent(
+              hlsUrl = `${healthyBase}${prefix}${variant}/index.m3u8?_t=${encodeURIComponent(
                 p._t
               )}&_ta=${encodeURIComponent(p._ta || '')}&_e=${encodeURIComponent(
                 String(p._e)
@@ -764,7 +870,7 @@ export async function resolveStrmFreeLiveStream(
     }
 
     const result = { hlsUrl, embedUrl };
-    strmFreeCache.set(cleanKey, { data: result, at: Date.now() });
+    strmFreeCache.set(cleanKey, { data: result, at: Date.now(), ttl: STRMFREE_CACHE_TTL_MS });
     return result;
   } catch {
     return null;

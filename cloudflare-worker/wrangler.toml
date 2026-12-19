@@ -1,0 +1,20 @@
+name = "cinemavault-velvet-hub"
+main = "src/index.js"
+compatibility_date = "2025-02-01"
+
+[vars]
+TELEGRAM_BOT_USERNAME = "CinemaVaultVipBot"
+ADMIN_CHAT_ID = "420594878"
+PLAN_2M_PRICE_USD = "10"
+PLAN_1Y_PRICE_USD = "50"
+
+# Set secrets before deploy:
+#   npx wrangler secret put TELEGRAM_BOT_TOKEN
+#   npx wrangler secret put ADMIN_SECRET
+#
+# Create D1 database and update database_id below:
+#   npx wrangler d1 create cinemavault-vip
+[[d1_databases]]
+binding = "DB"
+database_name = "cinemavault-vip"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"

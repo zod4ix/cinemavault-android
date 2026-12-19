@@ -26,7 +26,7 @@ import {
   SportStreamNode,
 } from '../types/sports';
 import { sportsService, resolveTeamLogo } from '../services/sports';
-import { resolveStrmFreeLiveStream } from '../services/streamExtractor';
+import { isStrmFreeEmbedUrl, resolveStrmFreeLiveStream } from '../services/streamExtractor';
 
 interface SportsHubProps {
   onBackHome: () => void;
@@ -117,6 +117,8 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
   const [streamHuntingMsg, setStreamHuntingMsg] = useState<string | null>(null);
   const [iframeLoading, setIframeLoading] = useState<boolean>(true);
   const [forceSportsWebHls, setForceSportsWebHls] = useState<boolean>(false);
+  const [hlsRetryNonce, setHlsRetryNonce] = useState<number>(0);
+  const [hlsUseProxy, setHlsUseProxy] = useState<boolean>(false);
 
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
@@ -224,6 +226,7 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
     if (nextIdx === -1) return;
 
     const nextNode = activePlayback.streams[nextIdx];
+    setHlsUseProxy(false);
     setIframeLoading(true);
     setActivePlayback((prev) => (prev ? { ...prev, activeIndex: nextIdx } : null));
     setStreamHuntingMsg(
@@ -266,7 +269,7 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
   // Smart StreamFree Direct HLS Resolver: extracts direct .m3u8 (zero ads/JWPlayer) or skips unstarted streams!
   useEffect(() => {
     if (!activePlayback || !activeNode || activeNode.mode !== 'embed') return;
-    if (!activeNode.url.includes('strmfree.st/embed/')) return;
+    if (!isStrmFreeEmbedUrl(activeNode.url)) return;
     const rawKey = activeNode.url.split('/').pop()?.split('?')[0] || '';
     if (!rawKey) return;
 
@@ -374,6 +377,32 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
     setIframeLoading(true);
     let hasStartedPlayback = false;
     let networkRetryCount = 0;
+    let mediaRetryCount = 0;
+    let lastMediaTime = 0;
+    let lastProgressTs = Date.now();
+    let stallRecoveredOnce = false;
+
+    const canUseLocalProxy =
+      typeof window !== 'undefined' &&
+      window.location.origin.startsWith('http://127.0.0.1:');
+    const effectiveHlsUrl =
+      hlsUseProxy && canUseLocalProxy
+        ? `${window.location.origin}/hls-proxy?url=${encodeURIComponent(activeNode.url)}&ref=${encodeURIComponent('https://vinegret.net/')}`
+        : activeNode.url;
+
+    const onTimeOrPlaying = () => {
+      if (video.currentTime > lastMediaTime + 0.05) {
+        lastMediaTime = video.currentTime;
+        lastProgressTs = Date.now();
+        stallRecoveredOnce = false;
+      }
+      if (video.readyState >= 2) {
+        hasStartedPlayback = true;
+        setIframeLoading(false);
+      }
+    };
+    video.addEventListener('timeupdate', onTimeOrPlaying);
+    video.addEventListener('playing', onTimeOrPlaying);
 
     if (Hls.isSupported()) {
       if (hlsRef.current) hlsRef.current.destroy();
@@ -391,31 +420,42 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
         nudgeMaxRetry: 3,
         liveSyncDurationCount: 3,
         liveMaxLatencyDurationCount: 10,
-        manifestLoadingTimeOut: 7000,
+        manifestLoadingTimeOut: 10000,
         manifestLoadingMaxRetry: 2,
-        levelLoadingTimeOut: 7000,
+        levelLoadingTimeOut: 10000,
         levelLoadingMaxRetry: 3,
-        fragLoadingTimeOut: 12000,
+        fragLoadingTimeOut: 15000,
         fragLoadingMaxRetry: 4,
       });
       hlsRef.current = hls;
-      hls.loadSource(activeNode.url);
+      hls.loadSource(effectiveHlsUrl);
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         hasStartedPlayback = true;
         networkRetryCount = 0;
+        lastProgressTs = Date.now();
         setIframeLoading(false);
         video.play().catch(() => {});
       });
       hls.on(Hls.Events.FRAG_BUFFERED, () => {
         hasStartedPlayback = true;
         networkRetryCount = 0;
+        lastProgressTs = Date.now();
         setIframeLoading(false);
       });
       hls.on(Hls.Events.ERROR, (_ev, data) => {
         if (data.fatal) {
-          if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+          if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetryCount < 3) {
+            mediaRetryCount += 1;
             hls.recoverMediaError();
+          } else if (
+            data.type === Hls.ErrorTypes.NETWORK_ERROR &&
+            !hlsUseProxy &&
+            canUseLocalProxy
+          ) {
+            setHlsUseProxy(true);
+            setStreamHuntingMsg('🔄 Перемикання на локальний CORS-проксі...');
+            setTimeout(() => setStreamHuntingMsg(null), 2800);
           } else if (
             data.type === Hls.ErrorTypes.NETWORK_ERROR &&
             hasStartedPlayback &&
@@ -438,7 +478,7 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
         }
       });
     } else {
-      video.src = activeNode.url;
+      video.src = effectiveHlsUrl;
       video.onloadedmetadata = () => {
         setIframeLoading(false);
         video.play().catch(() => {});
@@ -448,13 +488,46 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
       };
     }
 
+    // Watchdog: if video stalls (currentTime frozen or readyState < 2 while unpaused > 8s), recover or switch stream
+    const stallWatchdog = setInterval(() => {
+      if (video.paused) {
+        lastProgressTs = Date.now();
+        return;
+      }
+      if (video.currentTime > lastMediaTime + 0.05) {
+        lastMediaTime = video.currentTime;
+        lastProgressTs = Date.now();
+        stallRecoveredOnce = false;
+        return;
+      }
+      const stalledMs = Date.now() - lastProgressTs;
+      if (stalledMs > 8000 && !stallRecoveredOnce) {
+        stallRecoveredOnce = true;
+        if (hlsRef.current) {
+          try {
+            hlsRef.current.startLoad();
+            video.play().catch(() => {});
+          } catch {}
+        }
+      } else if (stalledMs > 12500) {
+        if (!hlsUseProxy && canUseLocalProxy) {
+          setHlsUseProxy(true);
+        } else {
+          switchToNextStreamNode('Потік завис (>8с) — автоперемикання');
+        }
+      }
+    }, 2000);
+
     return () => {
+      clearInterval(stallWatchdog);
+      video.removeEventListener('timeupdate', onTimeOrPlaying);
+      video.removeEventListener('playing', onTimeOrPlaying);
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
     };
-  }, [activeNode?.id, activeNode?.url, activeNode?.mode, forceSportsWebHls]);
+  }, [activeNode?.id, activeNode?.url, activeNode?.mode, forceSportsWebHls, hlsRetryNonce, hlsUseProxy]);
 
   // Escape key closes active sports player first, then returns to Home
   useEffect(() => {
@@ -474,6 +547,7 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
 
   const openEventPlayer = (ev: SportEvent, initialIdx = 0) => {
     setForceSportsWebHls(false);
+    setHlsUseProxy(false);
     setIframeLoading(true);
     setActivePlayback({
       id: ev.id,
@@ -491,6 +565,7 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
 
   const openChannelPlayer = (ch: SportChannel, initialIdx = 0) => {
     setForceSportsWebHls(false);
+    setHlsUseProxy(false);
     setIframeLoading(true);
     setActivePlayback({
       id: ch.id,
@@ -1403,6 +1478,21 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
                     </div>
                   )}
 
+                {/* Quick Retry Button */}
+                <button
+                  onClick={() => {
+                    setHlsUseProxy(false);
+                    setHlsRetryNonce((n) => n + 1);
+                    setIframeLoading(true);
+                  }}
+                  tabIndex={0}
+                  className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold flex items-center gap-1.5 border border-white/15 transition-all tv-btn-focus focus:outline-none shrink-0"
+                  title="Швидко перезапустити поточний потік"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Ретрай</span>
+                </button>
+
                 {/* Auto-Hunt Next Stream Button ("До переможного!") */}
                 <button
                   onClick={() => switchToNextStreamNode(undefined, true)}
@@ -1463,7 +1553,7 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
           )}
 
           {/* Video / Stream Viewport (NO sandbox on iframe so strmfree.st 1080p embeds play cleanly!) */}
-          <div className="relative flex-1 w-full bg-black flex items-center justify-center overflow-hidden">
+          <div className="relative flex-1 min-h-0 w-full bg-black flex items-center justify-center overflow-hidden">
             {iframeLoading && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#050811] z-10">
                 <div className="w-12 h-12 rounded-full border-4 border-emerald-500/30 border-t-emerald-500 animate-spin" />
@@ -1471,14 +1561,24 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
                   Підключення до безкоштовного потоку:{' '}
                   <span className="text-emerald-400">{activeNode.name}</span>
                 </p>
-                <button
-                  type="button"
-                  tabIndex={0}
-                  onClick={() => switchToNextStreamNode('Швидке перемикання', true)}
-                  className="px-4 py-2 rounded-xl bg-white/10 hover:bg-emerald-600 text-white text-xs font-bold border border-white/15 transition-all tv-btn-focus focus:outline-none"
-                >
-                  Увімкнути наступний потік (Потік B / C / D)
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    tabIndex={0}
+                    onClick={() => setHlsRetryNonce((n) => n + 1)}
+                    className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold border border-white/15 transition-all tv-btn-focus focus:outline-none"
+                  >
+                    Повторити потік
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={0}
+                    onClick={() => switchToNextStreamNode('Швидке перемикання', true)}
+                    className="px-4 py-2 rounded-xl bg-white/10 hover:bg-emerald-600 text-white text-xs font-bold border border-white/15 transition-all tv-btn-focus focus:outline-none"
+                  >
+                    Увімкнути наступний потік (Потік B / C / D)
+                  </button>
+                </div>
               </div>
             )}
 

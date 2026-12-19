@@ -7,6 +7,11 @@ import {
   SportStreamNode,
 } from '../types/sports';
 import { httpGetJson } from './tmdb';
+import {
+  fetchStrmFreeJsonWithFailover,
+  getActiveStrmFreeBase,
+  rewriteStrmFreeUrlToActiveMirror,
+} from './streamExtractor';
 
 // ============================================================================
 // VERIFIED 100% WORKING CLOUD CDN HTTPS HLS (.m3u8) STREAMS (200 OK #EXTM3U)
@@ -303,7 +308,7 @@ export function resolveTeamLogo(
       return `https:${trimmed}`;
     }
     if (trimmed.startsWith('/')) {
-      return `https://strmfree.st${trimmed}`;
+      return `${getActiveStrmFreeBase()}${trimmed}`;
     }
     if (
       (trimmed.startsWith('http://') || trimmed.startsWith('https://')) &&
@@ -1409,6 +1414,7 @@ function buildMultiStreamsForEvent(opts: StreamBuilderOptions): SportStreamNode[
 
   const cleanKey = opts.streamKey ? opts.streamKey.replace(/(1080p\d*|720p|540p)$/i, '') : '';
   const hasLiveMatchStream = status === 'live' && Boolean(opts.vngStreamA || cleanKey);
+  const sfBase = getActiveStrmFreeBase();
 
   // When the match is currently LIVE and has a match-specific stream, place it first (using working 1080p, NOT 1080p2!)
   if (hasLiveMatchStream) {
@@ -1420,7 +1426,7 @@ function buildMultiStreamsForEvent(opts: StreamBuilderOptions): SportStreamNode[
         badge: 'LIVE • 1080p FHD',
         quality: '1080p FHD',
         mode: 'embed',
-        url: opts.vngStreamA.replace(/1080p2$/, '1080p'),
+        url: rewriteStrmFreeUrlToActiveMirror(opts.vngStreamA.replace(/1080p2$/, '1080p')),
         isFreeVerified: true,
       });
     } else if (cleanKey) {
@@ -1431,7 +1437,7 @@ function buildMultiStreamsForEvent(opts: StreamBuilderOptions): SportStreamNode[
         badge: 'LIVE • 1080p FHD',
         quality: '1080p FHD',
         mode: 'embed',
-        url: `https://strmfree.st/embed/${sfCat}/${cleanKey}1080p`,
+        url: `${sfBase}/embed/${sfCat}/${cleanKey}1080p`,
         isFreeVerified: true,
       });
     }
@@ -1444,7 +1450,7 @@ function buildMultiStreamsForEvent(opts: StreamBuilderOptions): SportStreamNode[
         badge: 'LIVE • HD РЕЗЕРВ',
         quality: '1080p HD',
         mode: 'embed',
-        url: opts.vngStreamB,
+        url: rewriteStrmFreeUrlToActiveMirror(opts.vngStreamB),
         isFreeVerified: true,
       });
     } else if (opts.extraEmbeds && opts.extraEmbeds.length > 0) {
@@ -1466,7 +1472,7 @@ function buildMultiStreamsForEvent(opts: StreamBuilderOptions): SportStreamNode[
         badge: 'LIVE • AUTO HD',
         quality: '1080p HD',
         mode: 'embed',
-        url: `https://strmfree.st/embed/${sfCat}/${cleanKey}`,
+        url: `${sfBase}/embed/${sfCat}/${cleanKey}`,
         isFreeVerified: true,
       });
     }
@@ -1480,7 +1486,7 @@ function buildMultiStreamsForEvent(opts: StreamBuilderOptions): SportStreamNode[
           badge: 'LIVE • 1080p FHD',
           quality: '1080p FHD',
           mode: 'embed',
-          url: `https://strmfree.st/embed/${sfCat}/${cleanKey}1080p`,
+          url: `${sfBase}/embed/${sfCat}/${cleanKey}1080p`,
           isFreeVerified: true,
         });
       }
@@ -1491,7 +1497,7 @@ function buildMultiStreamsForEvent(opts: StreamBuilderOptions): SportStreamNode[
         badge: 'LIVE • 540p SD',
         quality: '540p SD',
         mode: 'embed',
-        url: `https://strmfree.st/embed/${sfCat}/${cleanKey}540p`,
+        url: `${sfBase}/embed/${sfCat}/${cleanKey}540p`,
         isFreeVerified: true,
       });
     }
@@ -1524,7 +1530,7 @@ function buildMultiStreamsForEvent(opts: StreamBuilderOptions): SportStreamNode[
       badge: 'LIVE • 1080p FHD',
       quality: '1080p FHD',
       mode: 'embed',
-      url: `https://strmfree.st/embed/${sfCat}/${cleanKey}1080p`,
+      url: `${sfBase}/embed/${sfCat}/${cleanKey}1080p`,
       isFreeVerified: true,
     });
   }
@@ -1654,6 +1660,35 @@ function setStoredEventsCache(events: SportEvent[]) {
 let cachedEvents: SportEvent[] | null = null;
 let lastFetchTs = 0;
 let dynamicHlsExtras: SportStreamNode[] = [];
+
+// Lightweight Circuit Breaker per sports API provider
+interface CircuitState {
+  failures: number;
+  openUntil: number;
+}
+const providerCircuits = new Map<string, CircuitState>();
+const CIRCUIT_FAILURE_THRESHOLD = 3;
+const CIRCUIT_COOLDOWN_MS = 2 * 60 * 1000;
+
+function isCircuitOpen(provider: string, bypassOnManual: boolean): boolean {
+  if (bypassOnManual) return false;
+  const st = providerCircuits.get(provider);
+  if (!st) return false;
+  return Date.now() < st.openUntil;
+}
+
+function recordProviderResult(provider: string, ok: boolean): void {
+  if (ok) {
+    providerCircuits.delete(provider);
+    return;
+  }
+  const prev = providerCircuits.get(provider) || { failures: 0, openUntil: 0 };
+  const failures = prev.failures + 1;
+  providerCircuits.set(provider, {
+    failures,
+    openUntil: failures >= CIRCUIT_FAILURE_THRESHOLD ? Date.now() + CIRCUIT_COOLDOWN_MS : 0,
+  });
+}
 let lastScannerStats: SportScannerStats = {
   totalFreeStreams: 68,
   liveMatchesCount: 0,
@@ -1752,14 +1787,34 @@ export const sportsService = {
     const dateRangeParam = `${formatYmd(start48hAgo)}-${formatYmd(endUpcoming)}`;
 
     const fetchPromises = [
-      httpGetJson('https://strmfree.st/streams', 3200),
-      httpGetJson('https://vinegret.net/wp-json/vng/v1/nba-live', 3200),
-      httpGetJson('https://vinegret.net/wp-json/vng/v1/nba-replays', 3200),
+      isCircuitOpen('strmfree', forceRefresh)
+        ? Promise.resolve(null)
+        : fetchStrmFreeJsonWithFailover<any>('/streams', 3200).then((res) => {
+            recordProviderResult('strmfree', Boolean(res?.data));
+            return res?.data || null;
+          }),
+      isCircuitOpen('vinegret-live', forceRefresh)
+        ? Promise.resolve(null)
+        : httpGetJson('https://vinegret.net/wp-json/vng/v1/nba-live', 3200).then((res) => {
+            recordProviderResult('vinegret-live', Boolean(res));
+            return res;
+          }),
+      isCircuitOpen('vinegret-replays', forceRefresh)
+        ? Promise.resolve(null)
+        : httpGetJson('https://vinegret.net/wp-json/vng/v1/nba-replays', 3200).then((res) => {
+            recordProviderResult('vinegret-replays', Boolean(res));
+            return res;
+          }),
       ...ESPN_LEAGUES.map((cfg) =>
-        httpGetJson(
-          `https://site.api.espn.com/apis/site/v2/sports/${cfg.path}/scoreboard?dates=${dateRangeParam}`,
-          3500
-        )
+        isCircuitOpen(`espn:${cfg.path}`, forceRefresh)
+          ? Promise.resolve(null)
+          : httpGetJson(
+              `https://site.api.espn.com/apis/site/v2/sports/${cfg.path}/scoreboard?dates=${dateRangeParam}`,
+              3500
+            ).then((res) => {
+              recordProviderResult(`espn:${cfg.path}`, Boolean(res));
+              return res;
+            })
       ),
     ];
 
@@ -2232,9 +2287,18 @@ export const sportsService = {
       }),
     };
 
-    cachedEvents = finalEvents;
-    lastFetchTs = now;
-    setStoredEventsCache(finalEvents);
+    // Stale-While-Revalidate protection: never wipe a valid cached match list with an empty API failure result
+    if (finalEvents.length === 0) {
+      const fallbackCache = cachedEvents && cachedEvents.length > 0 ? cachedEvents : getStoredEventsCache();
+      if (fallbackCache && fallbackCache.length > 0) {
+        cachedEvents = sanitizeAndPruneEvents(fallbackCache, now);
+        return cachedEvents;
+      }
+    } else {
+      cachedEvents = finalEvents;
+      lastFetchTs = now;
+      setStoredEventsCache(finalEvents);
+    }
 
     // Harvest extra live HTTPS sports HLS channels in background (non-blocking)
     if (dynamicHlsExtras.length === 0) {
@@ -2245,7 +2309,7 @@ export const sportsService = {
         .catch(() => {});
     }
 
-    return cachedEvents;
+    return cachedEvents || finalEvents;
   },
 
   // Dynamically scan iptv-org live sports M3U for additional HTTPS .m3u8 streams

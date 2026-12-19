@@ -9,7 +9,12 @@ import { storageService, VideoQualityPref } from '../services/storage';
 import { tmdbService, createPosterFallback } from '../services/tmdb';
 import { formatRating } from '../services/rating';
 import { rezkaService } from '../services/rezka';
-import { getCinemetaSeasons } from '../services/cinemeta';
+import { getCinemetaSeasons, getCinemetaMeta } from '../services/cinemeta';
+import {
+  ActorProfile,
+  createActorAvatarFallback,
+  resolveActorProfile,
+} from '../services/actors';
 import { torrentService, matchesTorrentFilter } from '../services/torrent';
 import { useLanguage } from '../i18n/LanguageContext';
 import { useOverview } from '../i18n/useOverview';
@@ -30,6 +35,7 @@ interface MediaModalProps {
   isFavorite: boolean;
   onToggleFavorite: (media: MediaItem) => void;
   onSelectMedia?: (media: MediaItem) => void;
+  onSelectActor?: (actorName: string, profile?: ActorProfile) => void;
   favorites?: MediaItem[];
 }
 
@@ -41,6 +47,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
   isFavorite,
   onToggleFavorite,
   onSelectMedia,
+  onSelectActor,
   favorites = [],
 }) => {
   const { language, t, tg, title } = useLanguage();
@@ -59,6 +66,8 @@ export const MediaModal: React.FC<MediaModalProps> = ({
   const [torrentFilter, setTorrentFilter] = useState<string>('all');
   const [similarItems, setSimilarItems] = useState<SimilarMediaItem[]>([]);
   const [loadingSimilar, setLoadingSimilar] = useState<boolean>(false);
+  const [actorCards, setActorCards] = useState<ActorProfile[]>([]);
+  const [resolvedDirector, setResolvedDirector] = useState<string>('');
   const [showShareModal, setShowShareModal] = useState<boolean>(false);
   const [preferredQuality, setPreferredQuality] = useState<VideoQualityPref>(
     () => storageService.getSettings().defaultQuality || 'auto'
@@ -199,6 +208,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
       setSimilarItems([]);
       return;
     }
+    // Load similar movies & recommendations based on genre, plot, director and cast
     let isCancelled = false;
     setLoadingSimilar(true);
     getSimilarMedia(media, 20)
@@ -211,6 +221,65 @@ export const MediaModal: React.FC<MediaModalProps> = ({
       .catch(() => {
         if (!isCancelled) setLoadingSimilar(false);
       });
+
+    // Enrich cast & director + load clickable actor cards with portraits
+    setResolvedDirector(media.director || '');
+    const initialCast = Array.isArray(media.cast) ? media.cast.slice(0, 10) : [];
+    setActorCards(
+      initialCast.map((name) => ({
+        id: `cast-${name}`,
+        name,
+        englishName: name,
+        photoUrl: createActorAvatarFallback(name),
+      }))
+    );
+
+    const loadCastProfiles = async () => {
+      let castNames = initialCast;
+      if (castNames.length === 0 && media.imdbId) {
+        try {
+          const meta = await getCinemetaMeta(
+            media.imdbId,
+            media.mediaType === 'tv' ? 'series' : 'movie'
+          );
+          if (!isCancelled && meta) {
+            if (meta.director && !media.director) setResolvedDirector(meta.director);
+            if (meta.cast?.length) castNames = meta.cast.slice(0, 10);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (isCancelled || castNames.length === 0) return;
+
+      setActorCards(
+        castNames.map((name) => ({
+          id: `cast-${name}`,
+          name,
+          englishName: name,
+          photoUrl: createActorAvatarFallback(name),
+        }))
+      );
+
+      const resolved = await Promise.all(
+        castNames.slice(0, 8).map((n) => resolveActorProfile(n).catch(() => null))
+      );
+      if (isCancelled) return;
+      setActorCards(
+        castNames.map((name, idx) => {
+          const hit = resolved[idx];
+          return (
+            hit || {
+              id: `cast-${name}`,
+              name,
+              englishName: name,
+              photoUrl: createActorAvatarFallback(name),
+            }
+          );
+        })
+      );
+    };
+    loadCastProfiles();
 
     return () => {
       isCancelled = true;
@@ -501,16 +570,56 @@ export const MediaModal: React.FC<MediaModalProps> = ({
             </div>
           )}
 
-          {(media.director || (media.cast && media.cast.length > 0)) && (
-            <div className="p-3 rounded-xl bg-white/5 border border-white/10 text-xs space-y-1 text-slate-300">
-              {media.director && (
-                <div><span className="text-slate-400 font-semibold">{t('director')}</span> {media.director}</div>
+          {(resolvedDirector || actorCards.length > 0) && (
+            <div className="p-3 sm:p-4 rounded-2xl bg-white/5 border border-white/10 text-xs space-y-3 text-slate-300">
+              {resolvedDirector && (
+                <div>
+                  <span className="text-slate-400 font-semibold">{t('director')}</span>{' '}
+                  <span className="text-white font-bold">{resolvedDirector}</span>
+                </div>
               )}
-              {media.cast && media.cast.length > 0 && (
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <Users className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <span className="text-slate-400 font-semibold">{t('cast')}</span>
-                  <span>{media.cast.join(', ')}</span>
+              {actorCards.length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <Users className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span className="text-slate-300 font-extrabold uppercase tracking-wider text-[11px]">
+                        {t('cast')}
+                      </span>
+                    </div>
+                    <span className="text-[10px] text-amber-300/80 font-semibold">
+                      Натисніть на актора для фільмографії
+                    </span>
+                  </div>
+                  <div
+                    data-nav-row="modal-cast-row"
+                    className="flex items-stretch gap-2.5 overflow-x-auto scrollbar-none pb-1"
+                  >
+                    {actorCards.map((actor) => (
+                      <button
+                        key={actor.name}
+                        type="button"
+                        tabIndex={0}
+                        onClick={() => onSelectActor?.(actor.name, actor)}
+                        className="group w-20 sm:w-24 shrink-0 rounded-xl bg-black/40 border border-white/10 hover:border-amber-400/70 p-1.5 text-left transition-all tv-btn-focus focus:outline-none flex flex-col"
+                      >
+                        <div className="aspect-[3/4] w-full rounded-lg overflow-hidden bg-slate-900 mb-1.5">
+                          <img
+                            src={actor.photoUrl}
+                            alt={actor.name}
+                            loading="lazy"
+                            onError={(e) => {
+                              (e.target as HTMLImageElement).src = createActorAvatarFallback(actor.name);
+                            }}
+                            className="w-full h-full object-cover object-top group-hover:scale-105 transition-transform"
+                          />
+                        </div>
+                        <span className="text-[11px] font-bold text-white group-hover:text-amber-300 line-clamp-2 leading-tight">
+                          {actor.name}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
@@ -654,8 +763,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                   { id: 'all', label: '🌐 Усі канали' },
                   { id: 'ua', label: '🇺🇦 Українська (Декілька каналів)' },
                   { id: 'en', label: '🇬🇧 English (4K / 1080p)' },
-                  { id: 'pl', label: '🇵🇱 Polski (Lektor / Sub)' },
-                  { id: 'es', label: '🇪🇸 Español (Latino / ES)' },
+                  { id: 'ru', label: '🎙️ Русский (Озвучка)' },
                   { id: 'multi', label: '🎭 Multi-Audio & Студії' },
                 ].map((lf) => (
                   <button
@@ -691,8 +799,6 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                         !idLow.includes('rezka') &&
                         !idLow.includes('kinobox') &&
                         !idLow.startsWith('ua-') &&
-                        !idLow.startsWith('pl-') &&
-                        !idLow.startsWith('es-') &&
                         (idLow.includes('vidlink') ||
                           idLow.includes('vidsrc') ||
                           idLow.includes('vidzee') ||
@@ -700,11 +806,13 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                           idLow.includes('2embed'))
                       );
                     }
-                    if (sourceLangFilter === 'pl') {
-                      return idLow.includes('pl-');
-                    }
-                    if (sourceLangFilter === 'es') {
-                      return idLow.includes('es-');
+                    if (sourceLangFilter === 'ru') {
+                      return (
+                        idLow.includes('rezka') ||
+                        idLow.includes('kinobox') ||
+                        idLow.includes('alloha') ||
+                        idLow.includes('kodik')
+                      );
                     }
                     if (sourceLangFilter === 'multi') {
                       return (
@@ -733,8 +841,6 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                     if (idLow.includes('rezka')) return '🎬 HDRezka CDN • Усі студії озвучки, українська та оригінал';
                     if (idLow.includes('ashdi')) return '🇺🇦 Повний український дубляж (UAKino • Ashdi VIP 1080p)';
                     if (idLow.includes('kinobox')) return '🇺🇦 Каскадний балансер: HDRezka • UAKino • VidLink (Українська / Multi)';
-                    if (idLow.includes('pl-')) return '🇵🇱 Polski Lektor / Dubbing / Napisy PL + EN';
-                    if (idLow.includes('es-')) return '🇪🇸 Español Latino / Castellano + Subtítulos';
                     return '🇬🇧 English Original 4K/1080p + Multi Subtitles';
                   };
 
@@ -821,8 +927,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
                   { id: 'ua', label: '🇺🇦 Українською' },
                   { id: '4k', label: '💎 4K HDR / UHD' },
                   { id: 'en', label: '🇬🇧 English' },
-                  { id: 'pl', label: '🇵🇱 Polski' },
-                  { id: 'es', label: '🇪🇸 Español' },
+                  { id: 'ru', label: '🎙️ Русский' },
                   { id: 'multi', label: '🌐 Multi-Audio' },
                 ].map((tf) => (
                   <button

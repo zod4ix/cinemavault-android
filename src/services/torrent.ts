@@ -49,8 +49,6 @@ function audioHint(name: string): string {
   const tags: string[] = [];
   if (/🇺🇦|ukr|ukrainian|\bua\b|укр|толока|toloka|hurtom|ashdi|uakino/.test(n)) tags.push('🇺🇦 UA');
   if (/🇬🇧|🇺🇸|\beng\b|english/.test(n)) tags.push('🇬🇧 EN');
-  if (/🇵🇱|\bpol\b|polish|lektor|dubbing\s*pl|napisy\s*pl|\bpl\b|besttorrents/.test(n)) tags.push('🇵🇱 PL');
-  if (/🇪🇸|🇲🇽|\besp\b|spanish|español|espanol|latino|dual-?lat|castellano|\bes\b|cinecalidad|mejortorrent|wolfmax4k/.test(n)) tags.push('🇪🇸 ES');
   if (/multi|dual/.test(n)) tags.push('🌐 MULTI');
   if (/🇷🇺|rus|\bru\b|дубляж|дублирован|lostfilm|hdrezka|rezka/.test(n)) tags.push('RU');
   if (/atmos/.test(n)) tags.push('Atmos');
@@ -65,11 +63,7 @@ export function matchesTorrentFilter(tItem: TorrentItem, filter: string): boolea
   if (filter === 'ua') return /🇺🇦|\bua\b|ukr|укр|толока|hurtom/.test(combined);
   if (filter === '4k') return /\b4k\b|2160/.test(combined);
   if (filter === 'en') return /🇬🇧|🇺🇸|\ben\b|\beng\b|english/.test(combined);
-  if (filter === 'pl') return /🇵🇱|\bpl\b|\bpol\b|polish|lektor|napisy|besttorrents/.test(combined);
-  if (filter === 'es')
-    return /🇪🇸|🇲🇽|\bes\b|\besp\b|spanish|español|espanol|latino|castellano|cinecalidad|mejortorrent|wolfmax4k/.test(
-      combined
-    );
+  if (filter === 'ru') return /\bru\b|rus|рус|дубляж|lostfilm|hdrezka/.test(combined);
   if (filter === 'multi') return /\bmulti\b|\bdual\b/.test(combined);
   return true;
 }
@@ -330,15 +324,11 @@ function sortTorrentsForLanguage(
   appLanguage: SupportedLanguage = 'uk'
 ): TorrentItem[] {
   const prefMarker =
-    appLanguage === 'pl'
-      ? '🇵🇱'
-      : appLanguage === 'es'
-        ? '🇪🇸'
-        : appLanguage === 'en'
-          ? '🇬🇧'
-          : appLanguage === 'ru'
-            ? 'RU'
-            : '🇺🇦';
+    appLanguage === 'en'
+      ? '🇬🇧'
+      : appLanguage === 'ru'
+        ? 'RU'
+        : '🇺🇦';
 
   return [...list]
     .filter((t) => t.seeds > 0)
@@ -366,8 +356,8 @@ function sortTorrentsForLanguage(
 export const torrentService = {
   /**
    * Multi-Engine P2P Torrent Search:
-   * Combines Torrentio (Global + Regional PL/ES/RU trackers) + Knaben + ThePirateBay + YTS + EZTV.
-   * Prioritizes streams matching the active appLanguage (uk / en / pl / es / ru).
+   * Combines Torrentio (Global + Regional UA/RU trackers) + Knaben + ThePirateBay + YTS + EZTV.
+   * Prioritizes streams matching the active appLanguage (uk / en / ru).
    */
   async searchTorrents(
     media: MediaItem,
@@ -396,16 +386,6 @@ export const torrentService = {
     if (ids.imdb) {
       // 1. Torrentio global multi-tracker
       tasks.push(fromTorrentio(ids.imdb, series, seasonNumber, episodeNumber));
-      // 1b. Dedicated Polish (BestTorrents) + Spanish (MejorTorrent, Wolfmax4K, Cinecalidad, Comando, BluDV) Torrentio query
-      tasks.push(
-        fromTorrentio(
-          ids.imdb,
-          series,
-          seasonNumber,
-          episodeNumber,
-          'besttorrents,mejortorrent,wolfmax4k,cinecalidad,comando,bludv'
-        )
-      );
       if (appLanguage === 'uk' || appLanguage === 'ru') {
         tasks.push(fromTorrentio(ids.imdb, series, seasonNumber, episodeNumber, 'rutracker,rutor'));
       }
@@ -433,16 +413,10 @@ export const torrentService = {
       tasks.push(fromApibay(`${localTitle} ${media.year || ''}`));
     }
     if (origTitle) {
-      if (appLanguage === 'pl') {
-        tasks.push(fromKnaben(`${origTitle} PL`));
-        tasks.push(fromApibay(`${origTitle} PL`));
-      } else if (appLanguage === 'es') {
-        tasks.push(fromKnaben(`${origTitle} Castellano`));
-        tasks.push(fromKnaben(`${origTitle} Latino`));
-        tasks.push(fromApibay(`${origTitle} Castellano`));
-        tasks.push(fromApibay(`${origTitle} Latino`));
-      } else if (appLanguage === 'uk') {
+      if (appLanguage === 'uk') {
         tasks.push(fromApibay(`${origTitle} ukr`));
+      } else if (appLanguage === 'en') {
+        tasks.push(fromKnaben(`${origTitle} ${media.year || ''}`));
       }
     }
 

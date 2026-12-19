@@ -805,10 +805,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       const appIframeLang = language === 'uk' ? 'ua' : language;
       if (idLow.startsWith('ua-') || idLow.includes('ashdi')) {
         sendIframeCommand('preferLanguage', { lang: 'ua' });
-      } else if (idLow.startsWith('pl-')) {
-        sendIframeCommand('preferLanguage', { lang: 'pl' });
-      } else if (idLow.startsWith('es-')) {
-        sendIframeCommand('preferLanguage', { lang: 'es' });
       } else if (idLow.startsWith('rezka-') || idLow.includes('kinobox')) {
         sendIframeCommand('preferLanguage', { lang: appIframeLang });
       } else if (activeServer.langs?.includes('EN') && !activeServer.langs?.includes('UA')) {
@@ -1155,8 +1151,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         const n = String(track?.name || '').toLowerCase();
         if (code === 'uk' || code === 'ua') return l === 'uk' || l === 'ukr' || /^ukr/.test(n) || n.includes('укр');
         if (code === 'en') return l === 'en' || l === 'eng' || /^eng/.test(n) || n.includes('eng') || n.includes('orig');
-        if (code === 'pl') return l === 'pl' || l === 'pol' || /^pol/.test(n) || n.includes('pol') || n.includes('lektor');
-        if (code === 'es') return l === 'es' || l === 'spa' || /^esp|^spa/.test(n) || n.includes('latino') || n.includes('castellano');
         if (code === 'ru') return l === 'ru' || l === 'rus' || /^rus/.test(n) || n.includes('рус');
         return false;
       };
@@ -1186,7 +1180,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           });
           if (
             byNum >= 0 &&
-            (!hlsTracks[byNum]?.lang || matchesHlsLang(hlsTracks[byNum], targetCode) || targetCode === 'pl' || targetCode === 'es')
+            (!hlsTracks[byNum]?.lang || matchesHlsLang(hlsTracks[byNum], targetCode))
           ) {
             return byNum;
           }
@@ -1201,11 +1195,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
         const byLang = hlsTracks.findIndex((t: any) => matchesHlsLang(t, targetCode));
         if (byLang >= 0) return byLang;
-
-        if (targetCode === 'pl' || targetCode === 'es') {
-          const enFallback = hlsTracks.findIndex((t: any) => matchesHlsLang(t, 'en'));
-          if (enFallback >= 0) return enFallback;
-        }
 
         return -1;
       };
@@ -1737,7 +1726,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   };
 
   const switchHlsAudioLang = useCallback(
-    (code: 'uk' | 'en' | 'pl' | 'es' | 'ru'): boolean => {
+    (code: 'uk' | 'en' | 'ru'): boolean => {
       preferredStreamLangRef.current = code === 'uk' ? 'uk' : code;
       const hls = hlsRef.current;
       if (!hls || !hls.audioTracks || hls.audioTracks.length === 0) return false;
@@ -1747,8 +1736,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         const n = String(t?.name || '').toLowerCase();
         if (code === 'uk') return l === 'uk' || l === 'ukr' || /^ukr/.test(n) || n.includes('укр');
         if (code === 'en') return l === 'en' || l === 'eng' || /^eng/.test(n) || n.includes('eng') || n.includes('orig');
-        if (code === 'pl') return l === 'pl' || l === 'pol' || /^pol/.test(n) || n.includes('pol');
-        if (code === 'es') return l === 'es' || l === 'spa' || /^esp|^spa/.test(n) || n.includes('latino');
         if (code === 'ru') return l === 'ru' || l === 'rus' || /^rus/.test(n) || n.includes('рус');
         return false;
       };
@@ -2189,8 +2176,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     if (idLow.startsWith('rezka-')) return '🎬 HDRezka UA';
     if (idLow.includes('ashdi')) return '🇺🇦 UAKino';
     if (idLow.includes('kinobox')) return '🇺🇦 Multi UA';
-    if (idLow.startsWith('pl-')) return '🇵🇱 Polski';
-    if (idLow.startsWith('es-')) return '🇪🇸 Español';
     if (activeServer?.mode === 'torrent') return '⚡ P2P Торрент';
     if (activeServer?.langs && activeServer.langs.length > 0) return `🌐 ${activeServer.langs[0]}`;
     return '🇺🇦 Мова';
@@ -2727,8 +2712,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     { id: 'all', label: '🌐 Усі сервери' },
                     { id: 'ua', label: '🇺🇦 Українська' },
                     { id: 'en', label: '🇬🇧 English' },
-                    { id: 'pl', label: '🇵🇱 Polski' },
-                    { id: 'es', label: '🇪🇸 Español' },
+                    { id: 'ru', label: '🎙️ Русский' },
                     { id: 'multi', label: '🎭 Multi / Студії' },
                   ].map((lf) => (
                     <button
@@ -2774,8 +2758,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                             availableServers.find(
                               (s) =>
                                 isAlive(s) &&
-                                !s.id.startsWith('pl-') &&
-                                !s.id.startsWith('es-') &&
                                 !s.id.startsWith('ua-') &&
                                 !s.id.startsWith('rezka-') &&
                                 (s.id === 'vidlink' ||
@@ -2793,39 +2775,23 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                           }
                           return;
                         }
-                        if (lf.id === 'pl') {
-                          setAudioLangFilter('pl');
-                          if (switchHlsAudioLang('pl')) {
-                            showOsd('🇵🇱 Polski Audio активовано');
+                        if (lf.id === 'ru') {
+                          setAudioLangFilter('ru');
+                          if (switchHlsAudioLang('ru')) {
+                            showOsd('🎙️ Русская озвучка активирована');
                             return;
                           }
-                          const plCand =
+                          const ruCand =
                             availableServers.find(
-                              (s) => isAlive(s) && (s.id.startsWith('pl-') || s.langs?.includes('PL'))
-                            ) || availableServers.find((s) => s.id.startsWith('pl-') || s.langs?.includes('PL'));
-                          if (plCand) {
+                              (s) =>
+                                isAlive(s) &&
+                                (s.id.startsWith('rezka-') || s.id === 'kinobox-multi' || s.langs?.includes('RU'))
+                            ) || availableServers.find((s) => s.id.startsWith('rezka-') || s.langs?.includes('RU'));
+                          if (ruCand) {
                             userExplicitlySelectedServerRef.current = true;
-                            setSelectedServerId(plCand.id);
-                            sendIframeCommand('preferLanguage', { lang: 'pl' });
-                            showOsd(`🇵🇱 ${plCand.name}`);
-                          }
-                          return;
-                        }
-                        if (lf.id === 'es') {
-                          setAudioLangFilter('es');
-                          if (switchHlsAudioLang('es')) {
-                            showOsd('🇪🇸 Español Audio активовано');
-                            return;
-                          }
-                          const esCand =
-                            availableServers.find(
-                              (s) => isAlive(s) && (s.id.startsWith('es-') || s.langs?.includes('ES'))
-                            ) || availableServers.find((s) => s.id.startsWith('es-') || s.langs?.includes('ES'));
-                          if (esCand) {
-                            userExplicitlySelectedServerRef.current = true;
-                            setSelectedServerId(esCand.id);
-                            sendIframeCommand('preferLanguage', { lang: 'es' });
-                            showOsd(`🇪🇸 ${esCand.name}`);
+                            setSelectedServerId(ruCand.id);
+                            sendIframeCommand('preferLanguage', { lang: 'ru' });
+                            showOsd(`🎙️ ${ruCand.name}`);
                           }
                           return;
                         }
@@ -2895,8 +2861,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                         );
                       if (audioLangFilter === 'en')
                         return (
-                          !idLow.startsWith('pl-') &&
-                          !idLow.startsWith('es-') &&
                           !idLow.startsWith('ua-') &&
                           !idLow.includes('rezka') &&
                           !idLow.includes('kinobox') &&
@@ -2907,10 +2871,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                             idLow === '2embed-vip' ||
                             srv.langs?.includes('EN'))
                         );
-                      if (audioLangFilter === 'pl')
-                        return idLow.startsWith('pl-') || srv.langs?.includes('PL');
-                      if (audioLangFilter === 'es')
-                        return idLow.startsWith('es-') || srv.langs?.includes('ES');
+                      if (audioLangFilter === 'ru')
+                        return idLow.includes('rezka') || idLow.includes('kinobox') || srv.langs?.includes('RU');
                       return (
                         srv.langs?.includes('MULTI') ||
                         srv.langs?.includes('RU') ||
@@ -2921,8 +2883,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       const isCur = activeServer?.id === srv.id;
                       const idLow = srv.id.toLowerCase();
                       const isUa = idLow.startsWith('ua-') || idLow.includes('ashdi');
-                      const isPl = idLow.startsWith('pl-');
-                      const isEs = idLow.startsWith('es-');
                       const isRezka = idLow.includes('rezka');
                       const isTorrent = srv.mode === 'torrent';
 
@@ -2937,8 +2897,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                           return '🇺🇦 Повний професійний український дубляж (UAKino / Ashdi)';
                         if (idLow.includes('kinobox'))
                           return '🇺🇦 Каскадний балансер: HDRezka • Ashdi • VidLink (Українська / Multi)';
-                        if (isPl) return '🇵🇱 Polski Lektor / Dubbing / Napisy PL';
-                        if (isEs) return '🇪🇸 Español Latino / Castellano + Subtítulos';
                         if (isRezka)
                           return '🎭 Багатоголосе озвучення (UA / EN / Rezka / LostFilm)';
                         if (isTorrent)
@@ -2956,11 +2914,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                             autoFailoverTriedRef.current.clear();
                             setSelectedServerId(srv.id);
                             if (isTorrent && srv.magnet) setCurrentMagnet(srv.magnet);
-                            if (srv.id.startsWith('pl-')) {
-                              sendIframeCommand('preferLanguage', { lang: 'pl' });
-                            } else if (srv.id.startsWith('es-')) {
-                              sendIframeCommand('preferLanguage', { lang: 'es' });
-                            } else if (srv.id.startsWith('ua-') || srv.id.includes('ashdi')) {
+                            if (srv.id.startsWith('ua-') || srv.id.includes('ashdi')) {
                               sendIframeCommand('preferLanguage', { lang: 'ua' });
                             } else if (srv.id.startsWith('rezka-') || srv.id.includes('kinobox')) {
                               sendIframeCommand('preferLanguage', {
@@ -2983,15 +2937,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                             <span className="text-xl shrink-0">
                               {isUa
                                 ? '🇺🇦'
-                                : isPl
-                                  ? '🇵🇱'
-                                  : isEs
-                                    ? '🇪🇸'
-                                    : isRezka
-                                      ? '🎭'
-                                      : isTorrent
-                                        ? '⚡'
-                                        : '🇬🇧'}
+                                : isRezka
+                                  ? '🎭'
+                                  : isTorrent
+                                    ? '⚡'
+                                    : '🇬🇧'}
                             </span>
                             <div className="min-w-0">
                               <h4 className="font-bold text-sm truncate">{srv.name}</h4>
@@ -3407,8 +3357,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                     { id: 'ua', label: '🇺🇦 Українською' },
                     { id: '4k', label: '💎 4K HDR' },
                     { id: 'en', label: '🇬🇧 English' },
-                    { id: 'pl', label: '🇵🇱 Polski' },
-                    { id: 'es', label: '🇪🇸 Español' },
+                    { id: 'ru', label: '🎙️ Русский' },
                   ].map((tf) => (
                     <button
                       key={tf.id}

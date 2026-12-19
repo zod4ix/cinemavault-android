@@ -12,6 +12,22 @@ import { FilterBar } from './components/FilterBar';
 import { BottomNav } from './components/BottomNav';
 import { SportsHub } from './components/SportsHub';
 import { UpdateModal } from './components/UpdateModal';
+import { ActorsSpotlightSection } from './components/ActorsSpotlightSection';
+import { ActorModal } from './components/ActorModal';
+import { AiSetupModal } from './components/AiSetupModal';
+import { VelvetPaywallModal } from './components/VelvetPaywallModal';
+import { VelvetRoomHub } from './components/VelvetRoomHub';
+import { ActorProfile } from './services/actors';
+import {
+  hasConfiguredAiKey,
+  looksLikePlotDescription,
+  resolveMoviesByDescription,
+} from './services/aiSearch';
+import {
+  getSavedVelvetSession,
+  VelvetVipSession,
+  verifyCurrentVelvetSession,
+} from './services/velvetService';
 import { tmdbService, CURATED_CATALOG } from './services/tmdb';
 import { searchEverywhere, fetchCatalogPage } from './services/search';
 import { isRussianOrSoviet } from './services/contentFilter';
@@ -31,6 +47,7 @@ import {
   X,
   Play,
   Radio,
+  Crown,
 } from 'lucide-react';
 import { LanguageProvider, useLanguage } from './i18n/LanguageContext';
 import { SplashScreen } from './components/SplashScreen';
@@ -84,9 +101,24 @@ const MainAppContent: React.FC = () => {
 
   const [isFavoritesActive, setIsFavoritesActive] = useState<boolean>(false);
   const [isSportsActive, setIsSportsActive] = useState<boolean>(false);
+  const [isVelvetActive, setIsVelvetActive] = useState<boolean>(false);
+  const [isVelvetPaywallOpen, setIsVelvetPaywallOpen] = useState<boolean>(false);
+  const [velvetSession, setVelvetSession] = useState<VelvetVipSession | null>(() =>
+    getSavedVelvetSession()
+  );
   const [isDonateOpen, setIsDonateOpen] = useState<boolean>(false);
   const [isAuthOpen, setIsAuthOpen] = useState<boolean>(false);
   const [isUpdateOpen, setIsUpdateOpen] = useState<boolean>(false);
+  const [isAiSetupOpen, setIsAiSetupOpen] = useState<boolean>(false);
+  const [aiSearchBanner, setAiSearchBanner] = useState<{
+    loading: boolean;
+    summary: string;
+    error?: string;
+  } | null>(null);
+  const [selectedActor, setSelectedActor] = useState<{
+    name: string;
+    profile?: ActorProfile;
+  } | null>(null);
   const [friendRecommendation, setFriendRecommendation] = useState<{
     senderId: string;
     senderName: string;
@@ -123,6 +155,9 @@ const MainAppContent: React.FC = () => {
   const closeDonateModal = useCallback(() => setIsDonateOpen(false), []);
   const closeAuthModal = useCallback(() => setIsAuthOpen(false), []);
   const closeUpdateModal = useCallback(() => setIsUpdateOpen(false), []);
+  const closeAiSetupModal = useCallback(() => setIsAiSetupOpen(false), []);
+  const closeVelvetPaywall = useCallback(() => setIsVelvetPaywallOpen(false), []);
+  const closeActorModal = useCallback(() => setSelectedActor(null), []);
   const closePlayerModal = useCallback(() => setActivePlayback(null), []);
   const latestSearchReqRef = useRef<number>(0);
   const infiniteSentinelRef = useRef<HTMLDivElement>(null);
@@ -176,6 +211,31 @@ const MainAppContent: React.FC = () => {
     };
   }, [runUpdateCheck]);
 
+  // Verify Velvet Royale VIP session silently in background
+  useEffect(() => {
+    verifyCurrentVelvetSession().then((sess) => {
+      setVelvetSession(sess);
+      if (!sess && isVelvetActive) {
+        setIsVelvetActive(false);
+        setIsVelvetPaywallOpen(true);
+      }
+    });
+  }, []);
+
+  const handleOpenVelvet = useCallback(() => {
+    const sess = getSavedVelvetSession();
+    setVelvetSession(sess);
+    if (sess) {
+      setIsVelvetActive(true);
+      setIsSportsActive(false);
+      setIsFavoritesActive(false);
+      setSearchQuery('');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      setIsVelvetPaywallOpen(true);
+    }
+  }, []);
+
   // Register native Android hardware/gesture Back Button handler
   useEffect(() => {
     window.__cinemaHandleBack = () => {
@@ -189,8 +249,20 @@ const MainAppContent: React.FC = () => {
         setActivePlayback(null);
         return true;
       }
+      if (selectedActor) {
+        setSelectedActor(null);
+        return true;
+      }
       if (selectedMedia) {
         setSelectedMedia(null);
+        return true;
+      }
+      if (isAiSetupOpen) {
+        setIsAiSetupOpen(false);
+        return true;
+      }
+      if (isVelvetPaywallOpen) {
+        setIsVelvetPaywallOpen(false);
         return true;
       }
       if (isUpdateOpen) {
@@ -205,12 +277,17 @@ const MainAppContent: React.FC = () => {
         setIsAuthOpen(false);
         return true;
       }
+      if (isVelvetActive) {
+        setIsVelvetActive(false);
+        return true;
+      }
       if (isSportsActive) {
         setIsSportsActive(false);
         return true;
       }
       if (searchQuery.trim()) {
         setSearchQuery('');
+        setAiSearchBanner(null);
         return true;
       }
       if (isFavoritesActive) {
@@ -228,10 +305,14 @@ const MainAppContent: React.FC = () => {
     };
   }, [
     activePlayback,
+    selectedActor,
     selectedMedia,
+    isAiSetupOpen,
+    isVelvetPaywallOpen,
     isUpdateOpen,
     isDonateOpen,
     isAuthOpen,
+    isVelvetActive,
     isSportsActive,
     searchQuery,
     isFavoritesActive,
@@ -403,10 +484,64 @@ const MainAppContent: React.FC = () => {
     });
   }, [searchQuery]);
 
+  const runAiPlotSearch = useCallback(
+    async (clean: string) => {
+      if (!hasConfiguredAiKey()) {
+        setIsAiSetupOpen(true);
+        return;
+      }
+      const reqId = ++latestSearchReqRef.current;
+      setIsSportsActive(false);
+      setIsVelvetActive(false);
+      setIsFavoritesActive(false);
+      setIsSearchingLive(true);
+      setAiSearchBanner({ loading: true, summary: 'ШІ аналізує опис сюжету...' });
+      try {
+        const aiRes = await resolveMoviesByDescription(clean, language);
+        if (latestSearchReqRef.current !== reqId) return;
+        setAiSearchBanner({
+          loading: false,
+          summary: aiRes.summary || 'Результати ШІ-підбору за описом:',
+        });
+        const queries = aiRes.suggestions
+          .map((s) => s.englishTitle || s.localTitle)
+          .filter(Boolean)
+          .slice(0, 4);
+        if (queries.length > 0) {
+          const allLists = await Promise.all(
+            queries.map((titleQ) =>
+              searchEverywhere(titleQ, () => {}, () => latestSearchReqRef.current === reqId).catch(
+                () => []
+              )
+            )
+          );
+          if (latestSearchReqRef.current === reqId) {
+            setSearchResults(deduplicateMediaItems(allLists.flat()));
+          }
+        }
+      } catch (err: any) {
+        if (latestSearchReqRef.current === reqId) {
+          setAiSearchBanner({
+            loading: false,
+            summary: '',
+            error: err?.message || 'Помилка ШІ-пошуку. Перевірте API ключ.',
+          });
+        }
+      } finally {
+        if (latestSearchReqRef.current === reqId) {
+          setIsSearchingLive(false);
+        }
+      }
+    },
+    [language]
+  );
+
   const handleSearchSubmit = async (q: string) => {
     const clean = q.trim();
     if (!clean) return;
     setIsSportsActive(false);
+    setIsVelvetActive(false);
+    setAiSearchBanner(null);
 
     // Instant Quick Code or Deep Link detection
     if (
@@ -421,6 +556,11 @@ const MainAppContent: React.FC = () => {
         setSelectedMedia(resolved);
         return;
       }
+    }
+
+    if (looksLikePlotDescription(clean) && hasConfiguredAiKey()) {
+      await runAiPlotSearch(clean);
+      return;
     }
 
     const reqId = ++latestSearchReqRef.current;
@@ -640,8 +780,10 @@ const MainAppContent: React.FC = () => {
         searchQuery={searchQuery}
         onSearchChange={(q) => {
           setSearchQuery(q);
+          if (!q.trim()) setAiSearchBanner(null);
           if (isFavoritesActive) setIsFavoritesActive(false);
           if (q.trim() && isSportsActive) setIsSportsActive(false);
+          if (q.trim() && isVelvetActive) setIsVelvetActive(false);
         }}
         onSearchSubmit={handleSearchSubmit}
         isSearchingLive={isSearchingLive}
@@ -649,16 +791,23 @@ const MainAppContent: React.FC = () => {
         onSelectMedia={setSelectedMedia}
         selectedCategory={filter.category}
         onSelectCategory={(cat) => {
+          if (cat === 'velvet') {
+            handleOpenVelvet();
+            return;
+          }
           if (cat === 'sports') {
             setIsSportsActive(true);
+            setIsVelvetActive(false);
             setIsFavoritesActive(false);
             setSearchQuery('');
             return;
           }
           setFilter((prev) => ({ ...prev, category: cat }));
           setSearchQuery('');
+          setAiSearchBanner(null);
           setIsFavoritesActive(false);
           setIsSportsActive(false);
+          setIsVelvetActive(false);
         }}
         onOpenDonate={() => setIsDonateOpen(true)}
         onOpenAuth={() => setIsAuthOpen(true)}
@@ -667,15 +816,24 @@ const MainAppContent: React.FC = () => {
         onOpenFavorites={() => {
           setIsFavoritesActive(!isFavoritesActive);
           setIsSportsActive(false);
+          setIsVelvetActive(false);
           setSearchQuery('');
         }}
         isFavoritesActive={isFavoritesActive}
         isSportsActive={isSportsActive}
         onOpenSports={() => {
           setIsSportsActive(true);
+          setIsVelvetActive(false);
           setIsFavoritesActive(false);
           setSearchQuery('');
           window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+        isVelvetActive={isVelvetActive}
+        onOpenVelvet={handleOpenVelvet}
+        onOpenAiSetup={() => setIsAiSetupOpen(true)}
+        onAiSearchSubmit={(q) => {
+          setSearchQuery(q);
+          runAiPlotSearch(q);
         }}
         onOpenUpdate={() => setIsUpdateOpen(true)}
         hasAppUpdate={Boolean(updateInfo?.hasUpdate)}
@@ -684,12 +842,50 @@ const MainAppContent: React.FC = () => {
 
       {/* Main Content */}
       <main className="flex-1 w-full max-w-full overflow-x-hidden pb-10">
-        {/* 0. DEDICATED LIVE SPORTS HUB VIEW */}
-        {isSportsActive ? (
+        {/* 0a. DEDICATED VELVET ROYALE 18+ VIP ROOM */}
+        {isVelvetActive && velvetSession ? (
+          <VelvetRoomHub
+            session={velvetSession}
+            onBackHome={() => setIsVelvetActive(false)}
+            onSessionCleared={() => {
+              setVelvetSession(null);
+              setIsVelvetActive(false);
+            }}
+            onPlayMedia={(media, source) => {
+              setActivePlayback({
+                media,
+                source,
+                quality: storageService.getSettings().defaultQuality || 'auto',
+              });
+            }}
+          />
+        ) : /* 0b. DEDICATED LIVE SPORTS HUB VIEW */
+        isSportsActive ? (
           <SportsHub onBackHome={() => setIsSportsActive(false)} />
         ) : searchQuery.trim() ? (
           /* 1. LIVE SEARCH VIEW */
           <div className="max-w-[1700px] mx-auto px-3.5 sm:px-6 lg:px-8 xl:px-12 pt-4 sm:pt-6 space-y-5 tv-safe-container">
+            {aiSearchBanner && (
+              <div className="p-3.5 rounded-2xl bg-gradient-to-r from-purple-950/80 via-[#15102b] to-pink-950/70 border border-purple-400/40 flex flex-wrap items-center justify-between gap-3 text-xs sm:text-sm">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {aiSearchBanner.loading ? (
+                    <Loader2 className="w-4 h-4 text-purple-300 animate-spin shrink-0" />
+                  ) : (
+                    <Sparkles className="w-4 h-4 text-purple-300 shrink-0" />
+                  )}
+                  <span className="text-purple-100 font-semibold">
+                    {aiSearchBanner.error || aiSearchBanner.summary}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsAiSetupOpen(true)}
+                  className="text-[11px] font-bold text-amber-300 hover:underline shrink-0"
+                >
+                  Налаштування ШІ
+                </button>
+              </div>
+            )}
             <FilterBar
               filter={filter}
               onChange={(upd) => setFilter((prev) => ({ ...prev, ...upd }))}
@@ -901,8 +1097,52 @@ const MainAppContent: React.FC = () => {
               </div>
             </div>
 
+            {/* VIP Velvet Royale 18+ Promo Banner ("Casino inside Cinema") */}
+            <div className="max-w-[1700px] mx-auto px-3.5 sm:px-6 lg:px-8 mt-4 tv-safe-container">
+              <div
+                tabIndex={0}
+                role="button"
+                onClick={handleOpenVelvet}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    handleOpenVelvet();
+                  }
+                }}
+                className="group relative rounded-2xl bg-gradient-to-r from-[#240612] via-[#13060c] to-[#241407] border border-amber-500/40 hover:border-amber-400 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 cursor-pointer shadow-xl transition-all tv-card-focus focus:outline-none"
+              >
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-gradient-to-r from-amber-500 to-rose-600 text-white flex items-center gap-1">
+                      <Crown className="w-3 h-3" />
+                      VELVET ROYALE 18+
+                    </span>
+                    <span className="text-xs font-extrabold text-amber-300">
+                      👑 Закритий VIP-кінозал • Повні картини 4K/HD • Анімація 18+ • Прямі потоки
+                    </span>
+                  </div>
+                  <h3 className="text-sm sm:text-lg font-black text-white group-hover:text-amber-200 transition-colors">
+                    {velvetSession
+                      ? `Вхід відкрито (${velvetSession.isPerpetual ? 'Вічний VIP' : `залишилось ${velvetSession.daysRemaining} дн.`}) — перейти в приватну кімнату`
+                      : 'Приватна VIP-кімната: повнометражні 18+ картини, новинки, мультики та пошук по базі (2 міс. $10 / рік $50)'}
+                  </h3>
+                </div>
+
+                <div className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-yellow-500 group-hover:from-amber-400 group-hover:to-yellow-400 text-slate-950 font-black text-xs sm:text-sm flex items-center gap-2 shrink-0 self-start sm:self-center shadow-lg shadow-amber-500/25">
+                  <Crown className="w-4 h-4" />
+                  <span>{velvetSession ? 'Увійти в Velvet Royale' : 'Відкрити доступ VIP'}</span>
+                </div>
+              </div>
+            </div>
+
             {/* Watch History */}
             <WatchHistory history={history} onPlayItem={handleResumePlayback} />
+
+            {/* Movie Stars & Actors Spotlight Row (clickable actor cards!) */}
+            <ActorsSpotlightSection
+              catalogPool={cleanHomePool}
+              onSelectActor={(actorName, profile) => setSelectedActor({ name: actorName, profile })}
+            />
 
             {/* Novelties Row */}
             {novelties.length > 0 && (
@@ -1124,6 +1364,7 @@ const MainAppContent: React.FC = () => {
         isSuspended={Boolean(activePlayback)}
         onClose={closeMediaModal}
         onSelectMedia={(item) => setSelectedMedia(item)}
+        onSelectActor={(actorName, profile) => setSelectedActor({ name: actorName, profile })}
         favorites={favorites}
         onPlayOnline={(media, src, ep, q) => {
           setSelectedMedia(media);
@@ -1174,6 +1415,39 @@ const MainAppContent: React.FC = () => {
       )}
 
       <DonateModal isOpen={isDonateOpen} onClose={closeDonateModal} />
+
+      <ActorModal
+        actorName={selectedActor?.name || null}
+        initialProfile={selectedActor?.profile}
+        onClose={closeActorModal}
+        onSelectMedia={(item) => setSelectedMedia(item)}
+        onPlayMedia={(item) => handlePlayMedia(item)}
+        favorites={favorites}
+        onToggleFavorite={handleToggleFavorite}
+      />
+
+      <AiSetupModal
+        isOpen={isAiSetupOpen}
+        onClose={closeAiSetupModal}
+        onConfigured={() => {
+          if (searchQuery.trim() && looksLikePlotDescription(searchQuery)) {
+            runAiPlotSearch(searchQuery.trim());
+          }
+        }}
+      />
+
+      <VelvetPaywallModal
+        isOpen={isVelvetPaywallOpen}
+        onClose={closeVelvetPaywall}
+        onUnlocked={(sess) => {
+          setVelvetSession(sess);
+          setIsVelvetPaywallOpen(false);
+          setIsVelvetActive(true);
+          setIsSportsActive(false);
+          setIsFavoritesActive(false);
+          setSearchQuery('');
+        }}
+      />
 
       {/* Cloud Profile & Cross-Device Sync Modal */}
       <AuthModal

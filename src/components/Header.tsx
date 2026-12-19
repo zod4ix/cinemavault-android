@@ -12,6 +12,10 @@ import {
   Cloud,
   Tv,
   ShieldCheck,
+  Mic,
+  Square,
+  Sparkles,
+  Crown,
 } from 'lucide-react';
 import { useLanguage } from '../i18n/LanguageContext';
 import { LANGUAGES, SupportedLanguage } from '../i18n/translations';
@@ -19,6 +23,14 @@ import { MediaItem } from '../types/movie';
 import { createPosterFallback } from '../services/tmdb';
 import { formatRating } from '../services/rating';
 import { APP_VERSION } from '../services/updater';
+import {
+  getAiSearchConfig,
+  hasConfiguredAiKey,
+  isWebSpeechAvailable,
+  mapAppLangToSpeechCode,
+  saveAiSearchConfig,
+  transcribeAudioWithAi,
+} from '../services/aiSearch';
 
 interface HeaderProps {
   searchQuery: string;
@@ -40,6 +52,10 @@ interface HeaderProps {
   onOpenSports?: () => void;
   onOpenUpdate?: () => void;
   hasAppUpdate?: boolean;
+  onOpenAiSetup?: () => void;
+  onAiSearchSubmit?: (query: string) => void;
+  isVelvetActive?: boolean;
+  onOpenVelvet?: () => void;
 }
 
 const COMMIT_DELAY_MS = 260;
@@ -64,10 +80,24 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenSports,
   onOpenUpdate,
   hasAppUpdate = false,
+  onOpenAiSetup,
+  onAiSearchSubmit,
+  isVelvetActive = false,
+  onOpenVelvet,
 }) => {
   const { language, setLanguage, t, tg, title } = useLanguage();
   const [showLangMenu, setShowLangMenu] = useState<boolean>(false);
   const [isSearchFocused, setIsSearchFocused] = useState<boolean>(false);
+  const [isListening, setIsListening] = useState<boolean>(false);
+  const [isTranscribingVoice, setIsTranscribingVoice] = useState<boolean>(false);
+  const [voiceLang, setVoiceLang] = useState<'uk-UA' | 'en-US' | 'ru-RU'>(() =>
+    getAiSearchConfig().voiceLang || mapAppLangToSpeechCode(language)
+  );
+  const [voiceError, setVoiceError] = useState<string>('');
+  const recognitionRef = useRef<any>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
 
   const [draft, setDraft] = useState<string>(searchQuery);
   const commitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -115,8 +145,194 @@ export const Header: React.FC<HeaderProps> = ({
   useEffect(() => {
     return () => {
       if (commitTimer.current) clearTimeout(commitTimer.current);
+      try {
+        recognitionRef.current?.stop?.();
+      } catch {}
+      try {
+        mediaRecorderRef.current?.stop?.();
+      } catch {}
+      try {
+        mediaStreamRef.current?.getTracks()?.forEach((tr) => tr.stop());
+      } catch {}
     };
   }, []);
+
+  const stopVoiceCapture = () => {
+    try {
+      recognitionRef.current?.stop?.();
+    } catch {}
+    recognitionRef.current = null;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {}
+    }
+    setIsListening(false);
+  };
+
+  const applyRecognizedVoiceText = (spoken: string) => {
+    const clean = spoken.trim();
+    if (!clean) return;
+    setDraft(clean);
+    lastCommitted.current = clean;
+    onSearchChange(clean);
+    onSearchSubmit(clean);
+  };
+
+  const startVoiceCapture = async (overrideLang?: 'uk-UA' | 'en-US' | 'ru-RU') => {
+    if (isListening) {
+      stopVoiceCapture();
+      return;
+    }
+    const targetLang = overrideLang || voiceLang;
+    setVoiceError('');
+
+    // Prefer MediaRecorder + AI Whisper/Gemini transcription if AI key is configured and Web Speech is unavailable or user wants AI accuracy
+    const useWebSpeech = isWebSpeechAvailable() && !hasConfiguredAiKey();
+
+    if (useWebSpeech) {
+      try {
+        const SpeechRec =
+          (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+        const rec = new SpeechRec();
+        rec.lang = targetLang;
+        rec.interimResults = true;
+        rec.maxAlternatives = 1;
+        rec.continuous = false;
+        recognitionRef.current = rec;
+        let finalText = '';
+
+        rec.onstart = () => setIsListening(true);
+        rec.onresult = (event: any) => {
+          let interim = '';
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            const tr = event.results[i][0]?.transcript || '';
+            if (event.results[i].isFinal) {
+              finalText += tr + ' ';
+            } else {
+              interim += tr;
+            }
+          }
+          const combined = (finalText + interim).trim();
+          if (combined) setDraft(combined);
+        };
+        rec.onerror = (ev: any) => {
+          setIsListening(false);
+          if (ev?.error === 'not-allowed') {
+            setVoiceError('Дозвольте доступ до мікрофона в налаштуваннях пристрою.');
+          } else if (ev?.error !== 'aborted') {
+            setVoiceError('Не вдалося розпізнати голос. Спробуйте ще раз або підключіть ШІ-ключ.');
+          }
+        };
+        rec.onend = () => {
+          setIsListening(false);
+          recognitionRef.current = null;
+          if (finalText.trim()) {
+            applyRecognizedVoiceText(finalText.trim());
+          }
+        };
+        rec.start();
+        return;
+      } catch {
+        // fall through to MediaRecorder
+      }
+    }
+
+    // MediaRecorder -> AI audio transcription (or fallback Web Speech if no AI key)
+    if (hasConfiguredAiKey() && navigator.mediaDevices?.getUserMedia) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaStreamRef.current = stream;
+        const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+          ? 'audio/webm;codecs=opus'
+          : MediaRecorder.isTypeSupported('audio/mp4')
+            ? 'audio/mp4'
+            : '';
+        const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+        mediaRecorderRef.current = recorder;
+        audioChunksRef.current = [];
+
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) {
+            audioChunksRef.current.push(ev.data);
+          }
+        };
+
+        recorder.onstop = async () => {
+          setIsListening(false);
+          stream.getTracks().forEach((tr) => tr.stop());
+          mediaStreamRef.current = null;
+          const blob = new Blob(audioChunksRef.current, {
+            type: recorder.mimeType || 'audio/webm',
+          });
+          if (blob.size < 400) return;
+          setIsTranscribingVoice(true);
+          try {
+            const text = await transcribeAudioWithAi(blob, targetLang);
+            if (text) {
+              applyRecognizedVoiceText(text);
+            } else {
+              setVoiceError('Голос не розпізнано. Спробуйте сказати чіткіше.');
+            }
+          } catch (err: any) {
+            setVoiceError(err?.message || 'Помилка ШІ-розпізнавання голосу.');
+          } finally {
+            setIsTranscribingVoice(false);
+          }
+        };
+
+        recorder.start();
+        setIsListening(true);
+        return;
+      } catch {
+        setVoiceError('Немає доступу до мікрофона. Надайте дозвіл у системі.');
+        return;
+      }
+    }
+
+    // Final fallback: Web Speech even if earlier check wasn't taken
+    if (isWebSpeechAvailable()) {
+      try {
+        const SpeechRec =
+          (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+        const rec = new SpeechRec();
+        rec.lang = targetLang;
+        rec.interimResults = true;
+        recognitionRef.current = rec;
+        let finalText = '';
+        rec.onstart = () => setIsListening(true);
+        rec.onresult = (event: any) => {
+          let interim = '';
+          for (let i = event.resultIndex; i < event.results.length; i++) {
+            const tr = event.results[i][0]?.transcript || '';
+            if (event.results[i].isFinal) finalText += tr + ' ';
+            else interim += tr;
+          }
+          const combined = (finalText + interim).trim();
+          if (combined) setDraft(combined);
+        };
+        rec.onerror = () => setIsListening(false);
+        rec.onend = () => {
+          setIsListening(false);
+          if (finalText.trim()) applyRecognizedVoiceText(finalText.trim());
+        };
+        rec.start();
+        return;
+      } catch {}
+    }
+
+    setVoiceError('Голосовий пошук потребує мікрофона або підключення ШІ-ключа.');
+    onOpenAiSetup?.();
+  };
+
+  const handleVoiceLangChange = (next: 'uk-UA' | 'en-US' | 'ru-RU') => {
+    setVoiceLang(next);
+    saveAiSearchConfig({ voiceLang: next });
+    if (isListening) {
+      stopVoiceCapture();
+      setTimeout(() => startVoiceCapture(next), 120);
+    }
+  };
 
   useEffect(() => {
     if (focusTrigger <= 0) return;
@@ -146,6 +362,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   const categories = [
     { id: 'trending', label: `🔥 ${t('allTrends')}` },
+    { id: 'velvet', label: `👑 ${t('velvetRoomBtn')}`, isVelvet: true },
     { id: 'sports', label: `🔴 ${t('sportLiveBtn')}`, isSport: true },
     { id: 'movies', label: `🎬 ${t('movies')}` },
     { id: 'series', label: `📺 ${t('series')}` },
@@ -350,6 +567,48 @@ export const Header: React.FC<HeaderProps> = ({
                 </button>
               )}
               <button
+                type="button"
+                tabIndex={0}
+                onClick={() => startVoiceCapture()}
+                title={t('voiceSearchTitle')}
+                aria-label={t('voiceSearchTitle')}
+                className={`p-1.5 rounded-xl transition-all shrink-0 tv-btn-focus focus:outline-none ${
+                  isListening
+                    ? 'bg-red-600 text-white animate-pulse shadow-md shadow-red-600/40'
+                    : isTranscribingVoice
+                      ? 'bg-amber-500/20 text-amber-300'
+                      : 'bg-white/5 hover:bg-white/15 text-slate-300 hover:text-white'
+                }`}
+              >
+                {isListening ? (
+                  <Square className="w-3.5 h-3.5 fill-white" />
+                ) : isTranscribingVoice ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Mic className="w-4 h-4" />
+                )}
+              </button>
+              <button
+                type="button"
+                tabIndex={0}
+                onClick={() => {
+                  if (draft.trim() && hasConfiguredAiKey() && onAiSearchSubmit) {
+                    onAiSearchSubmit(draft.trim());
+                  } else {
+                    onOpenAiSetup?.();
+                  }
+                }}
+                title={t('aiSetupTitle')}
+                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1 transition-all shrink-0 tv-btn-focus focus:outline-none ${
+                  hasConfiguredAiKey()
+                    ? 'bg-purple-600/30 hover:bg-purple-600/50 text-purple-200 border border-purple-400/40'
+                    : 'bg-white/5 hover:bg-purple-600/30 text-slate-300 hover:text-purple-200 border border-white/10'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5 text-purple-300" />
+                <span className="hidden xl:inline">{t('aiSearchBtn')}</span>
+              </button>
+              <button
                 type="submit"
                 tabIndex={0}
                 className="px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition-colors shrink-0 tv-btn-focus focus:outline-none"
@@ -357,6 +616,55 @@ export const Header: React.FC<HeaderProps> = ({
                 {t('searchBtn')}
               </button>
             </form>
+            {(isListening || isTranscribingVoice || voiceError) && (
+              <div className="mt-1.5 p-2.5 rounded-xl bg-[#111728] border border-purple-500/40 shadow-xl flex flex-wrap items-center justify-between gap-2 text-xs z-50">
+                <div className="flex items-center gap-2 min-w-0">
+                  {isListening ? (
+                    <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-ping shrink-0" />
+                  ) : isTranscribingVoice ? (
+                    <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0" />
+                  ) : null}
+                  <span className="text-slate-200 font-semibold truncate">
+                    {voiceError
+                      ? voiceError
+                      : isTranscribingVoice
+                        ? 'Розпізнаємо голос через ШІ...'
+                        : t('voiceSearchListening')}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {(
+                    [
+                      { code: 'uk-UA', label: '🇺🇦 УКР' },
+                      { code: 'en-US', label: '🇬🇧 ENG' },
+                      { code: 'ru-RU', label: '🌐 РУС' },
+                    ] as const
+                  ).map((vl) => (
+                    <button
+                      key={vl.code}
+                      type="button"
+                      onClick={() => handleVoiceLangChange(vl.code)}
+                      className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition-colors ${
+                        voiceLang === vl.code
+                          ? 'bg-red-600 text-white'
+                          : 'bg-white/10 text-slate-300 hover:bg-white/20'
+                      }`}
+                    >
+                      {vl.label}
+                    </button>
+                  ))}
+                  {voiceError && (
+                    <button
+                      type="button"
+                      onClick={() => setVoiceError('')}
+                      className="p-0.5 text-slate-400 hover:text-white"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
             {renderSuggestionsDropdown()}
           </div>
 
@@ -533,6 +841,46 @@ export const Header: React.FC<HeaderProps> = ({
               </button>
             )}
             <button
+              type="button"
+              tabIndex={0}
+              onClick={() => startVoiceCapture()}
+              title={t('voiceSearchTitle')}
+              aria-label={t('voiceSearchTitle')}
+              className={`p-1.5 rounded-lg transition-all shrink-0 tv-btn-focus focus:outline-none ${
+                isListening
+                  ? 'bg-red-600 text-white animate-pulse'
+                  : 'bg-white/5 text-slate-300 active:bg-white/15'
+              }`}
+            >
+              {isListening ? (
+                <Square className="w-3.5 h-3.5 fill-white" />
+              ) : isTranscribingVoice ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+              ) : (
+                <Mic className="w-3.5 h-3.5" />
+              )}
+            </button>
+            <button
+              type="button"
+              tabIndex={0}
+              onClick={() => {
+                if (draft.trim() && hasConfiguredAiKey() && onAiSearchSubmit) {
+                  onAiSearchSubmit(draft.trim());
+                } else {
+                  onOpenAiSetup?.();
+                }
+              }}
+              title={t('aiSetupTitle')}
+              aria-label={t('aiSetupTitle')}
+              className={`p-1.5 rounded-lg transition-all shrink-0 tv-btn-focus focus:outline-none ${
+                hasConfiguredAiKey()
+                  ? 'bg-purple-600/35 text-purple-200 border border-purple-400/40'
+                  : 'bg-white/5 text-slate-300'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5 text-purple-300" />
+            </button>
+            <button
               type="submit"
               tabIndex={0}
               className="px-2.5 py-1 rounded-lg bg-red-600 active:bg-red-500 text-white text-xs font-bold shrink-0 tv-btn-focus focus:outline-none"
@@ -540,6 +888,27 @@ export const Header: React.FC<HeaderProps> = ({
               {t('searchBtn')}
             </button>
           </form>
+          {(isListening || isTranscribingVoice || voiceError) && (
+            <div className="mt-1 p-2 rounded-xl bg-[#111728] border border-purple-500/40 flex flex-wrap items-center justify-between gap-1.5 text-[11px]">
+              <span className="text-slate-200 font-semibold truncate">
+                {voiceError || (isTranscribingVoice ? 'ШІ розпізнає голос...' : t('voiceSearchListening'))}
+              </span>
+              <div className="flex items-center gap-1">
+                {(['uk-UA', 'en-US', 'ru-RU'] as const).map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => handleVoiceLangChange(code)}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                      voiceLang === code ? 'bg-red-600 text-white' : 'bg-white/10 text-slate-300'
+                    }`}
+                  >
+                    {code.slice(0, 2).toUpperCase()}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           {renderSuggestionsDropdown()}
         </div>
 
@@ -568,13 +937,16 @@ export const Header: React.FC<HeaderProps> = ({
             }}
             className="flex-1 min-w-0 flex items-center gap-1.5 sm:gap-2 overflow-x-auto scrollbar-none text-xs px-0.5"
           >
-            {categories.map((cat) => {
-              const isActive = cat.isSport
-                ? isSportsActive
-                : selectedCategory === cat.id &&
-                  !isFavoritesActive &&
-                  !isSportsActive &&
-                  !searchQuery;
+            {categories.map((cat: any) => {
+              const isActive = cat.isVelvet
+                ? isVelvetActive
+                : cat.isSport
+                  ? isSportsActive
+                  : selectedCategory === cat.id &&
+                    !isFavoritesActive &&
+                    !isSportsActive &&
+                    !isVelvetActive &&
+                    !searchQuery;
 
               return (
                 <button
@@ -582,23 +954,30 @@ export const Header: React.FC<HeaderProps> = ({
                   tabIndex={0}
                   onClick={(e) => {
                     centerButtonInContainer(catRowRef.current, e.currentTarget);
-                    if (cat.isSport && onOpenSports) {
+                    if (cat.isVelvet && onOpenVelvet) {
+                      onOpenVelvet();
+                    } else if (cat.isSport && onOpenSports) {
                       onOpenSports();
                     } else {
                       onSelectCategory(cat.id);
                     }
                   }}
-                  className={`px-3 py-1.5 rounded-full font-bold whitespace-nowrap transition-all shrink-0 tv-btn-focus focus:outline-none ${
+                  className={`px-3 py-1.5 rounded-full font-bold whitespace-nowrap transition-all shrink-0 flex items-center gap-1 tv-btn-focus focus:outline-none ${
                     isActive
-                      ? cat.isSport
-                        ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-md shadow-emerald-600/30'
-                        : 'bg-gradient-to-r from-red-600 to-red-700 text-white shadow-md shadow-red-600/30'
-                      : cat.isSport
-                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25'
-                        : 'bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
+                      ? cat.isVelvet
+                        ? 'bg-gradient-to-r from-amber-500 via-yellow-500 to-rose-600 text-slate-950 font-black shadow-md shadow-amber-500/35'
+                        : cat.isSport
+                          ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-md shadow-emerald-600/30'
+                          : 'bg-gradient-to-r from-red-600 to-red-700 text-white shadow-md shadow-red-600/30'
+                      : cat.isVelvet
+                        ? 'bg-gradient-to-r from-rose-950/80 to-amber-950/70 text-amber-300 border border-amber-500/45 hover:border-amber-400'
+                        : cat.isSport
+                          ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-500/25'
+                          : 'bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white'
                   }`}
                 >
-                  {cat.label}
+                  {cat.isVelvet && <Crown className="w-3 h-3 shrink-0" />}
+                  <span>{cat.label}</span>
                 </button>
               );
             })}
