@@ -948,7 +948,18 @@ function setupNetworkInterceptors() {
             host.includes('multiembed') ||
             host.includes('embed.su') ||
             host.includes('2embed') ||
-            host.includes('vidfast'))
+            host.includes('vidfast') ||
+            host.includes('xvideos') ||
+            host.includes('pornhub') ||
+            host.includes('youporn') ||
+            host.includes('xhamster') ||
+            host.includes('pornone') ||
+            host.includes('porngo') ||
+            host.includes('porntrex') ||
+            host.includes('nuvid') ||
+            host.includes('3movs') ||
+            host.includes('xozilla') ||
+            host.includes('dojki'))
         ) {
           requestHeaders['Referer'] = `${targetUrl.protocol}//${targetUrl.host}/`;
           if (hasLocalOrigin) {

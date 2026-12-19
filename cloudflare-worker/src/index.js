@@ -669,7 +669,7 @@ async function handleAdminPanel(request, url, env, originUrl) {
 
 const GENRE_QUERIES = {
   all: 'full movie',
-  feature: 'porn movie',
+  feature: 'full movie xxx',
   novelties: 'full movie',
   romance: 'erotic full movie',
   hentai: 'hentai uncensored',
@@ -678,14 +678,91 @@ const GENRE_QUERIES = {
   '4k': '4k full movie',
 };
 
+const EDGE_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+  Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
+  'Accept-Language': 'en-US,en;q=0.9',
+};
+
+async function fetchTimedText(url, timeoutMs = 3600) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal, headers: EDGE_HEADERS });
+    if (!res.ok) return '';
+    return await res.text();
+  } catch {
+    return '';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function decodeHtmlEntities(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isUncensoredFullTitle(title) {
+  return !/\b(trailer|teaser|preview|promo|censored|softcore|no\s*sex|small\s*part\s*of|short\s*clip)\b/i.test(
+    String(title || '')
+  );
+}
+
+function parseDurationMinutes(durStr) {
+  const raw = String(durStr || '').trim().toLowerCase();
+  if (!raw) return 0;
+  const hMin = raw.match(/(\d+)\s*h\s*(?:(\d+)\s*min)?/);
+  if (hMin) return parseInt(hMin[1], 10) * 60 + parseInt(hMin[2] || '0', 10);
+  const mOnly = raw.match(/(\d+)\s*min/);
+  if (mOnly) return parseInt(mOnly[1], 10);
+  const parts = raw
+    .replace(/[^\d:]/g, '')
+    .split(':')
+    .map((n) => parseInt(n, 10))
+    .filter((n) => Number.isFinite(n));
+  if (parts.length === 3) return parts[0] * 60 + parts[1];
+  if (parts.length === 2) return parts[0];
+  return 0;
+}
+
+function buildVipCard({ id, title, poster, min, embedUrl, watchUrl, isAnim, quality }) {
+  return {
+    id,
+    externalId: id,
+    title,
+    originalTitle: title,
+    overview: `Повнометражна картина для дорослих (${min} хв) • Стабільний потік високої якості без обмежень.`,
+    posterPath: poster,
+    backdropPath: poster,
+    releaseDate: '2026-01-01',
+    year: 2026,
+    rating: 8.6,
+    voteCount: 24000,
+    mediaType: isAnim ? 'cartoon' : 'movie',
+    genres: isAnim ? ['Анімація 18+', 'Для дорослих'] : ['Повний фільм 18+', 'Контент для дорослих'],
+    duration: min,
+    quality: quality || (/4k|2160/i.test(title) ? '4K HDR' : '1080p Ultra'),
+    embedUrl,
+    watchPageUrl: watchUrl || '',
+    isVelvetVip: true,
+  };
+}
+
 function mapEpornerVideo(v, isAnimation = false) {
   const sec = Number(v.length_sec || 0);
   const min = Math.round(sec / 60);
   const title = String(v.title || 'Feature Film').trim();
-  const poster =
-    v.default_thumb?.src ||
-    (Array.isArray(v.thumbs) && v.thumbs[0]?.src) ||
-    '';
+  const poster = v.default_thumb?.src || (Array.isArray(v.thumbs) && v.thumbs[0]?.src) || '';
   const tags = String(v.keywords || '')
     .split(',')
     .map((s) => s.trim())
@@ -697,15 +774,15 @@ function mapEpornerVideo(v, isAnimation = false) {
     externalId: String(v.id),
     title,
     originalTitle: title,
-    overview: `Повнометражна картина (${min} хв). Прямий високошвидкісний потік HD/4K без обмежень.`,
+    overview: `Повнометражна картина для дорослих (${min} хв). Пряме джерело високої якості.`,
     posterPath: poster,
     backdropPath: poster,
     releaseDate: v.added ? String(v.added).slice(0, 10) : '2025-01-01',
     year: v.added ? parseInt(String(v.added).slice(0, 4), 10) : 2025,
     rating: Math.min(9.9, Math.max(7.0, Number(v.rate || 4.3) * 2)),
     voteCount: Number(v.views || 12000),
-    mediaType: isAnimation ? 'anime' : 'movie',
-    genres: isAnimation ? ['Анімація 18+', 'Хентай', ...tags.slice(0, 2)] : ['Повний фільм 18+', ...tags.slice(0, 2)],
+    mediaType: isAnimation ? 'cartoon' : 'movie',
+    genres: isAnimation ? ['Анімація 18+', ...tags.slice(0, 2)] : ['Повний фільм 18+', ...tags.slice(0, 2)],
     duration: min,
     quality: /4k|2160/i.test(title) ? '4K HDR' : '1080p Ultra',
     embedUrl: v.embed || `https://www.eporner.com/embed/${v.id}/`,
@@ -717,32 +794,23 @@ function mapEpornerVideo(v, isAnimation = false) {
 async function fetchEpornerFullMovies({ query = '', genre = 'all', page = 1, order = 'top-weekly' }) {
   try {
     const isAnim = genre === 'hentai' || genre === 'animation3d';
-    const minLengthSec = isAnim ? 600 : 2400;
+    const minLengthSec = isAnim ? 600 : 1800;
     const q = query.trim()
       ? isAnim
         ? `${query.trim()} hentai`
         : query.trim()
       : GENRE_QUERIES[genre] || GENRE_QUERIES.all;
-
-    const apiOrder =
-      order === 'year' ? 'latest' : order === 'rating' ? 'top-rated' : 'most-popular';
-
+    const apiOrder = order === 'year' ? 'latest' : order === 'rating' ? 'top-rated' : 'most-popular';
     const url = `https://www.eporner.com/api/v2/video/search/?query=${encodeURIComponent(
       q
-    )}&per_page=40&page=${page}&thumbsize=big&order=${apiOrder}&gay=0&lq=0&format=json`;
-
-    const res = await fetch(url, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/136.0.0.0 Safari/537.36',
-        Accept: 'application/json',
-      },
-    });
-    if (!res.ok) return [];
-    const text = await res.text();
-    const data = JSON.parse(text);
+    )}&per_page=24&page=${page}&thumbsize=big&order=${apiOrder}&gay=0&lq=0&format=json`;
+    const txt = await fetchTimedText(url, 3800);
+    if (!txt) return [];
+    const data = JSON.parse(txt);
     const list = Array.isArray(data?.videos) ? data.videos : [];
     return list
-      .filter((v) => Number(v.length_sec || 0) >= minLengthSec)
+      .filter((v) => Number(v.length_sec || 0) >= minLengthSec && isUncensoredFullTitle(v.title))
+      .slice(0, 8)
       .map((v) =>
         mapEpornerVideo(
           v,
@@ -754,43 +822,22 @@ async function fetchEpornerFullMovies({ query = '', genre = 'all', page = 1, ord
   }
 }
 
-function parseDurationMinutes(durStr) {
-  const parts = String(durStr || '')
-    .split(':')
-    .map((n) => parseInt(n, 10))
-    .filter((n) => Number.isFinite(n));
-  if (parts.length === 3) return parts[0] * 60 + parts[1];
-  if (parts.length === 2) return parts[0];
-  return 0;
-}
-
 async function fetchRedTubeFullMovies({ query = '', genre = 'all', page = 1, order = 'popularity' }) {
   try {
     const isAnim = genre === 'hentai' || genre === 'animation3d';
-    const minMinutes = isAnim ? 10 : 40;
+    const minMinutes = isAnim ? 10 : 25;
     const q = query.trim()
       ? isAnim
         ? `${query.trim()} hentai`
         : query.trim()
-      : genre === 'hentai'
-        ? 'hentai'
-        : genre === 'animation3d'
-          ? '3d hentai'
-          : GENRE_QUERIES[genre] || 'full movie';
+      : GENRE_QUERIES[genre] || 'full movie';
     const ordering = order === 'year' ? 'newest' : order === 'rating' ? 'rating' : 'mostviewed';
     const url = `https://api.redtube.com/?data=redtube.Videos.searchVideos&output=json&search=${encodeURIComponent(
       q
     )}&thumbsize=big&ordering=${ordering}&page=${page}`;
-
-    const res = await fetch(url, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/136.0.0.0 Safari/537.36',
-        Accept: 'application/json',
-      },
-    });
-    if (!res.ok) return [];
-    const text = await res.text();
-    const data = JSON.parse(text);
+    const txt = await fetchTimedText(url, 3800);
+    if (!txt) return [];
+    const data = JSON.parse(txt);
     const list = Array.isArray(data?.videos) ? data.videos : [];
     const out = [];
     for (const entry of list) {
@@ -799,145 +846,439 @@ async function fetchRedTubeFullMovies({ query = '', genre = 'all', page = 1, ord
       const mins = parseDurationMinutes(v.duration);
       if (mins < minMinutes) continue;
       const title = String(v.title || 'Feature Film').trim();
-      const rawTags = Array.isArray(v.tags) ? v.tags.map((t) => t.tag_name).filter(Boolean).slice(0, 3) : [];
-      const ratingNum = Math.min(9.9, Math.max(7.1, Number(v.rating || 78) / 10));
-      const yearMatch = String(v.publish_date || '').match(/(\d{4})/);
-      const year = yearMatch ? parseInt(yearMatch[1], 10) : 2024;
-      const animFlag = isAnim || /hentai|anime|3d|cartoon/i.test(`${title} ${rawTags.join(' ')}`);
-
-      out.push({
-        id: `vip-rt-${v.video_id}`,
-        externalId: `rt-${v.video_id}`,
-        title,
-        originalTitle: title,
-        overview: `Повнометражна картина (${mins} хв) • Прямий високошвидкісний потік HD/4K без обмежень.`,
-        posterPath: v.default_thumb || v.thumb || '',
-        backdropPath: v.default_thumb || v.thumb || '',
-        releaseDate: v.publish_date ? String(v.publish_date).slice(0, 10) : `${year}-01-01`,
-        year,
-        rating: Math.round(ratingNum * 10) / 10,
-        voteCount: Number(v.views || 15000),
-        mediaType: animFlag ? 'cartoon' : 'movie',
-        genres: animFlag ? ['Анімація 18+', 'Хентай', ...rawTags.slice(0, 1)] : ['Повний фільм 18+', ...rawTags.slice(0, 2)],
-        duration: mins,
-        quality: /4k|2160/i.test(title) ? '4K HDR' : '1080p Ultra',
-        embedUrl: v.embed_url || `https://embed.redtube.com/?id=${v.video_id}`,
-        watchPageUrl: v.url || '',
-        isVelvetVip: true,
-      });
+      if (!isUncensoredFullTitle(title)) continue;
+      const animFlag = isAnim || /hentai|anime|3d|cartoon/i.test(title);
+      out.push(
+        buildVipCard({
+          id: `vip-rt-${v.video_id}`,
+          title,
+          poster: v.default_thumb || v.thumb || '',
+          min: mins,
+          embedUrl: v.embed_url || `https://embed.redtube.com/?id=${v.video_id}`,
+          watchUrl: v.url || '',
+          isAnim: animFlag,
+        })
+      );
     }
-    return out;
+    return out.slice(0, 10);
   } catch {
     return [];
   }
 }
 
-async function fetchArchiveAdultMovies({ query = '', genre = 'novelties', page = 1 }) {
-  if (genre === 'hentai' || genre === 'animation3d') return [];
-  if (!query && genre !== 'classic' && genre !== 'feature' && genre !== 'all') return [];
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 4000);
-  try {
-    const cleanQ = String(query || '').replace(/[^\w\sа-яіїєґ]/gi, ' ').trim();
-    const qBase = cleanQ
-      ? `(collection:adult_movies OR subject:"erotic film" OR subject:"adult film") AND mediatype:movies AND title:(${cleanQ})`
-      : `(collection:adult_movies OR subject:"erotic film" OR subject:"adult film") AND mediatype:movies`;
-    const url = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(
-      qBase
-    )}&fl[]=identifier,title,year,downloads&sort[]=downloads+desc&rows=12&page=${page}&output=json`;
-    const res = await fetch(url, {
-      signal: ctrl.signal,
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/136.0.0.0 Safari/537.36',
-        Accept: 'application/json',
-      },
-    });
-    if (!res.ok) return [];
-    const data = await res.json();
-    const docs = Array.isArray(data?.response?.docs) ? data.response.docs : [];
-    return docs
-      .filter((d) => d?.identifier && d?.title)
-      .map((d) => {
-        const title = String(d.title).trim();
-        const year = d.year ? parseInt(String(d.year), 10) : 1985;
-        return {
-          id: `vip-arch-${d.identifier}`,
-          externalId: `arch-${d.identifier}`,
-          title,
-          originalTitle: title,
-          overview: `Класична повнометражна картина (${year}) з прямим високошвидкісним MP4-потоком без реклами.`,
-          posterPath: `https://archive.org/services/img/${encodeURIComponent(d.identifier)}`,
-          backdropPath: `https://archive.org/services/img/${encodeURIComponent(d.identifier)}`,
-          releaseDate: `${year}-01-01`,
-          year,
-          rating: 8.2,
-          voteCount: Number(d.downloads || 12000),
-          mediaType: 'movie',
-          genres: ['Повний фільм 18+', 'Класика'],
-          duration: 78,
-          quality: '1080p Ultra',
-          embedUrl: `https://archive.org/embed/${encodeURIComponent(d.identifier)}`,
-          watchPageUrl: `https://archive.org/details/${encodeURIComponent(d.identifier)}`,
-          isVelvetVip: true,
-        };
-      });
-  } catch {
-    return [];
-  } finally {
-    clearTimeout(timer);
+async function fetchXVideosDomain(domain, idPrefix, { query = '', genre = 'all', page = 1, order = 'popularity' }) {
+  const isAnim = genre === 'hentai' || genre === 'animation3d';
+  const minMin = isAnim ? 10 : 20;
+  const q = query.trim()
+    ? isAnim
+      ? `${query.trim()} hentai`
+      : query.trim()
+    : GENRE_QUERIES[genre] || 'full movie';
+  const durf = isAnim ? '10-20min' : '20min_more';
+  const sort = order === 'year' ? 'uploaddate' : order === 'rating' ? 'rating' : 'relevance';
+  const p = Math.max(0, page - 1);
+  const url = `https://${domain}/?k=${encodeURIComponent(q)}&durf=${durf}&sort=${sort}&p=${p}`;
+  const html = await fetchTimedText(url, 3800);
+  if (!html) return [];
+
+  const blocks = html.split(/<div id="video_/i).slice(1, 25);
+  const out = [];
+  for (const b of blocks) {
+    const id = b.match(/^([a-z0-9]+)"/i)?.[1];
+    const poster = b.match(/data-src="(https?:\/\/[^"]+\.(?:jpg|jpeg|webp)[^"]*)"/i)?.[1] || '';
+    const titleRaw = b.match(/title="([^"]+)"/i)?.[1] || '';
+    const durRaw = b.match(/<span class="duration">([^<]+)<\/span>/i)?.[1] || '';
+    const title = decodeHtmlEntities(titleRaw);
+    const min = parseDurationMinutes(durRaw) || 32;
+    if (!id || !title || min < minMin || !isUncensoredFullTitle(title)) continue;
+    out.push(
+      buildVipCard({
+        id: `${idPrefix}-${id}`,
+        title,
+        poster,
+        min,
+        embedUrl: `https://${domain}/embedframe/${id}`,
+        isAnim,
+      })
+    );
   }
+  return out.slice(0, 10);
+}
+
+async function fetchYouPornFull({ query = '', genre = 'all', page = 1, order = 'popularity' }) {
+  const isAnim = genre === 'hentai' || genre === 'animation3d';
+  const minMin = isAnim ? 10 : 20;
+  const q = query.trim() ? (isAnim ? `${query.trim()} hentai` : query.trim()) : GENRE_QUERIES[genre] || 'full movie';
+  const o = order === 'year' ? 'mr' : order === 'rating' ? 'tr' : 'mv';
+  const url = `https://www.youporn.com/search/?query=${encodeURIComponent(q)}&min_minutes=${minMin}&o=${o}&page=${page}`;
+  const html = await fetchTimedText(url, 3800);
+  if (!html) return [];
+
+  const blocks = html.split(/data-video-id="/i).slice(1, 25);
+  const out = [];
+  for (const b of blocks) {
+    const id = b.match(/^(\d+)"/)?.[1];
+    const title = decodeHtmlEntities(b.match(/aria-label="([^"]+)"/i)?.[1] || '');
+    const poster = b.match(/data-poster="(https?:\/\/[^"]+)"/i)?.[1] || b.match(/data-src="(https?:\/\/[^"]+\.jpg[^"]*)"/i)?.[1] || '';
+    const durRaw = b.match(/video-duration[^>]*>\s*([^<\s]+)/i)?.[1] || '';
+    const min = parseDurationMinutes(durRaw) || 30;
+    if (!id || !title || min < minMin || !isUncensoredFullTitle(title)) continue;
+    out.push(
+      buildVipCard({
+        id: `vip-yp-${id}`,
+        title,
+        poster,
+        min,
+        embedUrl: `https://www.youporn.com/embed/${id}/`,
+        isAnim,
+      })
+    );
+  }
+  return out.slice(0, 10);
+}
+
+async function fetchPornOneFull({ query = '', genre = 'all', page = 1 }) {
+  const isAnim = genre === 'hentai' || genre === 'animation3d';
+  const minMin = isAnim ? 10 : 25;
+  const q = query.trim() ? (isAnim ? `${query.trim()} hentai` : query.trim()) : GENRE_QUERIES[genre] || 'full movie';
+  const url = `https://pornone.com/search/?q=${encodeURIComponent(q)}&min_duration=${minMin}&page=${page}`;
+  const html = await fetchTimedText(url, 3800);
+  if (!html) return [];
+
+  const blocks = html.split(/href="https:\/\/pornone\.com\/[^"]+\/(\d+)\/"/i);
+  const out = [];
+  for (let i = 1; i + 1 < blocks.length && out.length < 10; i += 2) {
+    const id = blocks[i];
+    const chunk = blocks[i + 1].slice(0, 2400);
+    const durRaw = chunk.match(/class="durlabel">\s*([^<]+)/i)?.[1] || '';
+    const poster =
+      chunk.match(/<img[^>]+src="(https:\/\/[^"]*\/t\/[^"]+\.(?:jpg|jpeg|webp)[^"]*)"/i)?.[1] ||
+      chunk.match(/<img[^>]+src="(https:\/\/[^"]+\.(?:jpg|jpeg|webp)[^"]*)"/i)?.[1] ||
+      '';
+    const title = decodeHtmlEntities(chunk.match(/class="videotitle[^"]*">\s*([^<]+)/i)?.[1] || '');
+    const min = parseDurationMinutes(durRaw) || 40;
+    if (!id || !title || min < minMin || !isUncensoredFullTitle(title)) continue;
+    out.push(
+      buildVipCard({
+        id: `vip-po-${id}`,
+        title,
+        poster,
+        min,
+        embedUrl: `https://pornone.com/embed/${id}/`,
+        isAnim,
+      })
+    );
+  }
+  return out;
+}
+
+async function fetchPornHubFull({ query = '', genre = 'all', page = 1, order = 'popularity' }) {
+  const isAnim = genre === 'hentai' || genre === 'animation3d';
+  const minMin = isAnim ? 10 : 20;
+  const q = query.trim() ? (isAnim ? `${query.trim()} hentai` : query.trim()) : GENRE_QUERIES[genre] || 'full movie';
+  const o = order === 'year' ? 'mr' : order === 'rating' ? 'tr' : 'mv';
+  const url = `https://www.pornhub.com/video/search?search=${encodeURIComponent(q)}&min_duration=${minMin}&o=${o}&page=${page}`;
+  const html = await fetchTimedText(url, 3800);
+  if (!html) return [];
+
+  const blocks = html.split(/data-video-vkey="/i).slice(1, 24);
+  const out = [];
+  for (const b of blocks) {
+    const chunk = b.slice(0, 2200);
+    const vkey = chunk.match(/^([a-z0-9]+)"/i)?.[1];
+    const title = decodeHtmlEntities(chunk.match(/title="([^"]+)"/i)?.[1] || '');
+    const rawPoster =
+      chunk.match(/data-thumb_url="((?:https?:)?\/\/[^"]+)"/i)?.[1] ||
+      chunk.match(/data-mediumthumb="((?:https?:)?\/\/[^"]+)"/i)?.[1] ||
+      chunk.match(/data-src="((?:https?:)?\/\/[^"]+\.(?:jpg|webp)[^"]*)"/i)?.[1] ||
+      chunk.match(/<img[^>]+src="(https?:\/\/[^"]+\.(?:jpg|webp)[^"]*)"/i)?.[1] ||
+      '';
+    const poster = rawPoster.startsWith('//') ? `https:${rawPoster}` : rawPoster;
+    const durRaw = chunk.match(/class="duration"[^>]*>\s*([^<]+)/i)?.[1] || '';
+    const min = parseDurationMinutes(durRaw) || 32;
+    if (!vkey || !title || !poster || min < minMin || !isUncensoredFullTitle(title)) continue;
+    out.push(
+      buildVipCard({
+        id: `vip-ph-${vkey}`,
+        title,
+        poster,
+        min,
+        embedUrl: `https://www.pornhub.com/embed/${vkey}`,
+        isAnim,
+      })
+    );
+  }
+  return out.slice(0, 10);
+}
+
+async function fetchXHamsterFull({ query = '', genre = 'all', page = 1 }) {
+  const isAnim = genre === 'hentai' || genre === 'animation3d';
+  const minMin = isAnim ? 10 : 20;
+  const q = query.trim() ? (isAnim ? `${query.trim()} hentai` : query.trim()) : GENRE_QUERIES[genre] || 'full movie';
+  const url = `https://xhamster.com/search/${encodeURIComponent(q)}?min-duration=${minMin}&page=${page}`;
+  const html = await fetchTimedText(url, 3800);
+  if (!html) return [];
+
+  const blocks = html.split(/data-video-id="/i).slice(1, 20);
+  const out = [];
+  for (const b of blocks) {
+    const id = b.match(/^([^"]+)"/)?.[1];
+    const title = decodeHtmlEntities(b.match(/alt="([^"]+)"/i)?.[1] || b.match(/title="([^"]+)"/i)?.[1] || '');
+    const poster = b.match(/(?:data-src|src)="(https?:\/\/[^"]+\.(?:jpg|webp)[^"]*)"/i)?.[1] || '';
+    const durRaw = b.match(/(\d+:\d{2}(?::\d{2})?)/)?.[1] || '';
+    const min = parseDurationMinutes(durRaw) || 30;
+    if (!id || !title || min < minMin || !isUncensoredFullTitle(title)) continue;
+    out.push(
+      buildVipCard({
+        id: `vip-xh-${id}`,
+        title,
+        poster,
+        min,
+        embedUrl: `https://xhamster.com/embed/${id}`,
+        isAnim,
+      })
+    );
+  }
+  return out.slice(0, 8);
+}
+
+async function fetchPornGoFull({ query = '', genre = 'all', page = 1 }) {
+  const isAnim = genre === 'hentai' || genre === 'animation3d';
+  const minMin = isAnim ? 8 : 18;
+  const q = query.trim() ? (isAnim ? `${query.trim()} hentai` : query.trim()) : GENRE_QUERIES[genre] || 'full movie';
+  const url = `https://www.porngo.com/search/?q=${encodeURIComponent(q)}&d=3&page=${page}`;
+  const html = await fetchTimedText(url, 3600);
+  if (!html) return [];
+
+  const blocks = html.split(/href="https:\/\/www\.porngo\.com\/videos\/(\d+)\/[^"]*"/i);
+  const out = [];
+  for (let i = 1; i + 1 < blocks.length && out.length < 8; i += 2) {
+    const id = blocks[i];
+    const chunk = blocks[i + 1].slice(0, 1200);
+    const poster = chunk.match(/<img[^>]+src="(https?:\/\/[^"]+)"/i)?.[1] || '';
+    const title = decodeHtmlEntities(chunk.match(/alt="([^"]+)"/i)?.[1] || '');
+    const durRaw = chunk.match(/thumb__duration">([^<]+)<\/span>/i)?.[1] || '';
+    const min = parseDurationMinutes(durRaw) || 25;
+    if (!id || !title || min < minMin || !isUncensoredFullTitle(title)) continue;
+    out.push(
+      buildVipCard({
+        id: `vip-pg-${id}`,
+        title,
+        poster,
+        min,
+        embedUrl: `https://www.porngo.com/embed/${id}/`,
+        isAnim,
+      })
+    );
+  }
+  return out;
+}
+
+async function fetchNuvidFull({ query = '', genre = 'all', page = 1 }) {
+  const isAnim = genre === 'hentai' || genre === 'animation3d';
+  const minMin = isAnim ? 8 : 15;
+  const q = query.trim() ? (isAnim ? `${query.trim()} hentai` : query.trim()) : GENRE_QUERIES[genre] || 'full';
+  const url = `https://www.nuvid.com/search/videos/${encodeURIComponent(q)}?o=du&page=${page}`;
+  const html = await fetchTimedText(url, 3600);
+  if (!html) return [];
+
+  const blocks = html.split(/class="box-tumb/i).slice(1, 20);
+  const out = [];
+  for (const chunk of blocks) {
+    if (out.length >= 8) break;
+    const id = chunk.match(/href="\/video\/(\d+)\//i)?.[1];
+    const title = decodeHtmlEntities(chunk.match(/title="([^"]+)"/i)?.[1] || chunk.match(/class="title">\s*([^<]+)/i)?.[1] || '');
+    const rawPoster = chunk.match(/<img[^>]+src="((?:https?:)?\/\/[^"]+)"/i)?.[1] || '';
+    const poster = rawPoster.startsWith('//') ? `https:${rawPoster}` : rawPoster;
+    const durRaw = chunk.match(/class="time">([^<]+)<\/i>/i)?.[1] || '';
+    const min = parseDurationMinutes(durRaw) || 20;
+    if (!id || !title || min < minMin || !isUncensoredFullTitle(title)) continue;
+    out.push(
+      buildVipCard({
+        id: `vip-nv-${id}`,
+        title,
+        poster,
+        min,
+        embedUrl: `https://www.nuvid.com/embed/${id}`,
+        isAnim,
+      })
+    );
+  }
+  return out;
+}
+
+async function fetchPornTrexFull({ query = '', genre = 'all', page = 1 }) {
+  const isAnim = genre === 'hentai' || genre === 'animation3d';
+  const minMin = isAnim ? 10 : 20;
+  const q = query.trim() ? (isAnim ? `${query.trim()} hentai` : query.trim()) : GENRE_QUERIES[genre] || 'full movie';
+  const url = `https://www.porntrex.com/search/${encodeURIComponent(q).replace(/%20/g, '-')}/?sort_by=duration&from_videos=${page}`;
+  const html = await fetchTimedText(url, 3600);
+  if (!html) return [];
+
+  const blocks = html.split(/href="https:\/\/www\.porntrex\.com\/video\/(\d+)\/[^"]*"/i);
+  const out = [];
+  for (let i = 1; i + 1 < blocks.length && out.length < 8; i += 2) {
+    const id = blocks[i];
+    const chunk = blocks[i + 1].slice(0, 1600);
+    const title = decodeHtmlEntities(chunk.match(/title="([^"]+)"/i)?.[1] || '');
+    const rawPoster =
+      chunk.match(/(?:data-original|data-src|src)="((?:https?:)?\/\/[^"]+\.(?:jpg|jpeg|webp)[^"]*)"/i)?.[1] || '';
+    const poster = rawPoster.startsWith('//') ? `https:${rawPoster}` : rawPoster;
+    const durRaw = chunk.match(/class="duration"[^>]*>\s*([^<]+)/i)?.[1] || '';
+    const min = parseDurationMinutes(durRaw) || 30;
+    if (!id || !title || !poster || min < minMin || !isUncensoredFullTitle(title)) continue;
+    out.push(
+      buildVipCard({
+        id: `vip-pt-${id}`,
+        title,
+        poster,
+        min,
+        embedUrl: `https://www.porntrex.com/embed/${id}`,
+        isAnim,
+      })
+    );
+  }
+  return out;
+}
+
+async function fetch3MovsFull({ query = '', genre = 'all', page = 1 }) {
+  const isAnim = genre === 'hentai' || genre === 'animation3d';
+  const q = query.trim() ? (isAnim ? `${query.trim()} hentai` : query.trim()) : GENRE_QUERIES[genre] || 'full movie';
+  const url = `https://www.3movs.com/search_videos/?q=${encodeURIComponent(q)}&duration=long&from=${page}`;
+  const html = await fetchTimedText(url, 3600);
+  if (!html) return [];
+
+  const blocks = html.split(/href="https:\/\/www\.3movs\.com\/videos\/(\d+)\/[^"]*"/i);
+  const out = [];
+  for (let i = 1; i + 1 < blocks.length && out.length < 8; i += 2) {
+    const id = blocks[i];
+    const chunk = blocks[i + 1].slice(0, 1400);
+    const title = decodeHtmlEntities(chunk.match(/title="([^"]+)"/i)?.[1] || chunk.match(/alt="([^"]+)"/i)?.[1] || '');
+    const poster = chunk.match(/data-src="(https?:\/\/[^"]+\.(?:jpg|webp)[^"]*)"/i)?.[1] || '';
+    const durRaw = chunk.match(/(\d+:\d{2}(?::\d{2})?)/)?.[1] || '';
+    const min = parseDurationMinutes(durRaw);
+    if (!id || !title || !poster || min < (isAnim ? 8 : 18) || !isUncensoredFullTitle(title)) continue;
+    out.push(
+      buildVipCard({
+        id: `vip-3m-${id}`,
+        title,
+        poster,
+        min,
+        embedUrl: `https://www.3movs.com/embed/${id}/`,
+        isAnim,
+      })
+    );
+  }
+  return out;
+}
+
+async function fetchXOzillaFull({ query = '', genre = 'all', page = 1 }) {
+  const isAnim = genre === 'hentai' || genre === 'animation3d';
+  const q = query.trim() ? (isAnim ? `${query.trim()} hentai` : query.trim()) : GENRE_QUERIES[genre] || 'full movie';
+  const url = `https://www.xozilla.com/search/${encodeURIComponent(q).replace(/%20/g, '-')}/?sort_by=duration&from_videos=${page}`;
+  const html = await fetchTimedText(url, 3600);
+  if (!html) return [];
+
+  const blocks = html.split(/href="https:\/\/www\.xozilla\.com\/videos\/(\d+)\/[^"]*"/i);
+  const out = [];
+  for (let i = 1; i + 1 < blocks.length && out.length < 8; i += 2) {
+    const id = blocks[i];
+    const chunk = blocks[i + 1].slice(0, 1400);
+    const title = decodeHtmlEntities(chunk.match(/title="([^"]+)"/i)?.[1] || chunk.match(/alt="([^"]+)"/i)?.[1] || '');
+    const poster = chunk.match(/(?:data-original|data-src)="(https?:\/\/[^"]+\.(?:jpg|webp)[^"]*)"/i)?.[1] || '';
+    const durRaw = chunk.match(/(\d+:\d{2}(?::\d{2})?)/)?.[1] || '';
+    const min = parseDurationMinutes(durRaw);
+    if (!id || !title || !poster || min < (isAnim ? 8 : 18) || !isUncensoredFullTitle(title)) continue;
+    out.push(
+      buildVipCard({
+        id: `vip-xz-${id}`,
+        title,
+        poster,
+        min,
+        embedUrl: `https://www.xozilla.com/embed/${id}/`,
+        isAnim,
+      })
+    );
+  }
+  return out;
+}
+
+async function fetchDojkiEdge({ query = '', genre = 'all', page = 1 }) {
+  if (genre === 'hentai' || genre === 'animation3d') return [];
+  const q = (query || 'полный фильм').trim();
+  const url = `https://dojki.com/page/${page}/?s=${encodeURIComponent(q)}`;
+  const html = await fetchTimedText(url, 3600);
+  if (!html || html.includes('Just a moment')) return [];
+
+  const blocks = html.split(/href="(https:\/\/dojki\.com\/\d+[^"]+)"/i);
+  const out = [];
+  for (let i = 1; i + 1 < blocks.length && out.length < 8; i += 2) {
+    const pageUrl = blocks[i];
+    const chunk = blocks[i + 1].slice(0, 1200);
+    const id = pageUrl.match(/dojki\.com\/(\d+)/)?.[1];
+    const title = decodeHtmlEntities(chunk.match(/title="([^"]+)"/i)?.[1] || chunk.match(/alt="([^"]+)"/i)?.[1] || '');
+    const poster = chunk.match(/(?:data-src|src)="(https?:\/\/[^"]+\.(?:jpg|webp)[^"]*)"/i)?.[1] || '';
+    const durRaw = chunk.match(/(\d+:\d{2})/)?.[1] || '';
+    const min = parseDurationMinutes(durRaw) || 28;
+    if (!id || !title || min < 15 || !isUncensoredFullTitle(title)) continue;
+    out.push(
+      buildVipCard({
+        id: `vip-dj-${id}`,
+        title,
+        poster,
+        min,
+        embedUrl: `https://dojki.com/embed/${id}/`,
+        watchUrl: pageUrl,
+        isAnim: false,
+      })
+    );
+  }
+  return out;
+}
+
+function interleaveRoundRobin(lists) {
+  const seen = new Set();
+  const out = [];
+  const maxLen = Math.max(0, ...lists.map((l) => l.length));
+  for (let idx = 0; idx < maxLen; idx++) {
+    for (const list of lists) {
+      const item = list[idx];
+      if (!item) continue;
+      const key = String(item.title || '').toLowerCase().replace(/[^a-zа-я0-9]/gi, '').slice(0, 32);
+      if (key && seen.has(key)) continue;
+      if (key) seen.add(key);
+      out.push(item);
+    }
+  }
+  return out;
 }
 
 async function fetchCombinedVipCatalog(opts) {
-  const [rtList, epList, archList] = await Promise.all([
+  const results = await Promise.allSettled([
+    fetchXVideosDomain('www.xvideos.com', 'vip-xv', opts),
+    fetchXVideosDomain('www.xvideos.es', 'vip-xves', opts),
+    fetchPornHubFull(opts),
+    fetchYouPornFull(opts),
+    fetchPornOneFull(opts),
+    fetchXHamsterFull(opts),
+    fetchPornTrexFull(opts),
     fetchRedTubeFullMovies(opts),
+    fetchPornGoFull(opts),
+    fetchNuvidFull(opts),
+    fetch3MovsFull(opts),
+    fetchXOzillaFull(opts),
+    fetchDojkiEdge(opts),
     fetchEpornerFullMovies(opts),
-    fetchArchiveAdultMovies(opts),
   ]);
-  const seen = new Set();
-  const merged = [];
-  for (const item of [...epList, ...rtList, ...archList]) {
-    const key = String(item.title || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 32);
-    if (key && seen.has(key)) continue;
-    if (key) seen.add(key);
-    merged.push(item);
-  }
-  return merged;
+  const lists = results.map((r) => (r.status === 'fulfilled' && Array.isArray(r.value) ? r.value : []));
+  return interleaveRoundRobin(lists);
 }
 
 async function extractDirectStreams(videoId) {
   const rawId = String(videoId || '').trim();
-  if (rawId.startsWith('arch-') || rawId.startsWith('vip-arch-')) {
-    const archId = rawId.replace(/^(vip-)?arch-/, '');
-    const embedUrl = `https://archive.org/embed/${encodeURIComponent(archId)}`;
-    try {
-      const metaRes = await fetch(`https://archive.org/metadata/${encodeURIComponent(archId)}`, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/136.0.0.0 Safari/537.36',
-        },
-      });
-      const meta = metaRes.ok ? await metaRes.json().catch(() => null) : null;
-      const files = Array.isArray(meta?.files) ? meta.files : [];
-      const streams = files
-        .filter((f) => typeof f?.name === 'string' && /\.(mp4|m4v|webm)$/i.test(f.name) && Number(f.size || 0) > 20 * 1024 * 1024)
-        .sort((a, b) => Number(b.size || 0) - Number(a.size || 0))
-        .slice(0, 3)
-        .map((f) => ({
-          label: `Archive Direct MP4 (${Math.round(Number(f.size || 0) / (1024 * 1024))} MB)`,
-          url: `https://archive.org/download/${encodeURIComponent(archId)}/${f.name.split('/').map(encodeURIComponent).join('/')}`,
-          quality: /1080|hd/i.test(f.name) ? '1080p' : '720p',
-        }));
-      return { ok: true, streams, embedUrl };
-    } catch {
-      return { ok: false, streams: [], embedUrl };
-    }
-  }
-
   if (rawId.startsWith('rt-') || rawId.startsWith('vip-rt-')) {
     const rtId = rawId.replace(/^(vip-)?rt-/, '');
     const embedUrl = `https://embed.redtube.com/?id=${encodeURIComponent(rtId)}`;
-    // Note: embed.redtube.com HTML only embeds a 689KB preview clip for related videos;
-    // full-length playback uses the AdBlocked iframe embed directly.
     return { ok: true, streams: [], embedUrl };
   }
 
