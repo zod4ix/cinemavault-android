@@ -1,16 +1,16 @@
 {
-  "version": 3,
-  "updatedAt": 1797732600558,
+  "version": 4,
+  "updatedAt": 1797769054317,
   "updatedBy": "github-daily-self-heal",
   "strmfreeMirrors": [
+    "https://strmfree.pk",
     "https://streamfree.top",
-    "https://strmfree.st",
-    "https://strmfree.pk"
+    "https://strmfree.st"
   ],
   "rezkaMirrors": [
     "api.kinogram.best",
-    "api.namy.ws",
     "api.delivembd.ws",
+    "api.namy.ws",
     "api.embess.ws"
   ],
   "hlsNodes": {
@@ -125,6 +125,6 @@
     "totalChecked": 27,
     "healthyCount": 25,
     "repairedCount": 0,
-    "lastProbeIso": "2026-12-20T02:10:00.558Z"
+    "lastProbeIso": "2026-12-20T12:17:34.317Z"
   }
 }
