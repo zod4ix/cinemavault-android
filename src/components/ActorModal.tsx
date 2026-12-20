@@ -152,9 +152,23 @@ export const ActorModal: React.FC<ActorModalProps> = ({
                   </a>
                 )}
               </div>
-              <h2 className="text-lg sm:text-2xl font-black text-white truncate">
-                {dossier?.name || profile?.name || actorName}
-              </h2>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-lg sm:text-2xl font-black text-white truncate">
+                  {dossier?.name || profile?.name || actorName}
+                </h2>
+                {(dossier?.lifeDates || profile?.lifeDates) && (
+                  <span
+                    className={`px-2 py-0.5 rounded-lg text-[10px] sm:text-xs font-bold border ${
+                      dossier?.isDeceased || profile?.isDeceased
+                        ? 'bg-slate-800/90 text-slate-300 border-slate-500/40'
+                        : 'bg-sky-500/10 text-sky-300 border-sky-400/30'
+                    }`}
+                  >
+                    {dossier?.isDeceased || profile?.isDeceased ? '🕯️ ' : '🎂 '}
+                    {dossier?.lifeDates || profile?.lifeDates}
+                  </span>
+                )}
+              </div>
               {profile?.knownFor && (
                 <p className="text-xs text-slate-400 line-clamp-1">{profile.knownFor}</p>
               )}
@@ -184,17 +198,20 @@ export const ActorModal: React.FC<ActorModalProps> = ({
               {bioText && (
                 <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">{bioText}</p>
               )}
-              {(dossier?.residence || dossier?.latestMovie || dossier?.upcomingProject) && (
+              {(dossier?.residence || profile?.residence || dossier?.latestMovie || (dossier?.upcomingProject && !dossier?.isDeceased && !profile?.isDeceased) || dossier?.isDeceased || profile?.isDeceased) && (
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                  {dossier.residence && (
+                  {(dossier?.residence || profile?.residence) && (
                     <div className="px-3 py-2 rounded-xl bg-black/35 border border-white/10 space-y-0.5">
                       <div className="text-[10px] font-extrabold text-amber-300 uppercase flex items-center gap-1">
-                        <MapPin className="w-3 h-3" /> Де живе
+                        <MapPin className="w-3 h-3" />{' '}
+                        {dossier?.isDeceased || profile?.isDeceased ? 'Місце / походження' : 'Де живе'}
                       </div>
-                      <p className="text-xs text-slate-200 font-medium">{dossier.residence}</p>
+                      <p className="text-xs text-slate-200 font-medium">
+                        {dossier?.residence || profile?.residence}
+                      </p>
                     </div>
                   )}
-                  {dossier.latestMovie && (
+                  {dossier?.latestMovie && (
                     <div className="px-3 py-2 rounded-xl bg-black/35 border border-white/10 space-y-0.5">
                       <div className="text-[10px] font-extrabold text-sky-300 uppercase flex items-center gap-1">
                         <CalendarClock className="w-3 h-3" /> Останній фільм
@@ -202,14 +219,23 @@ export const ActorModal: React.FC<ActorModalProps> = ({
                       <p className="text-xs text-slate-200 font-medium">{dossier.latestMovie}</p>
                     </div>
                   )}
-                  {dossier.upcomingProject && (
+                  {dossier?.upcomingProject && !dossier?.isDeceased && !profile?.isDeceased ? (
                     <div className="px-3 py-2 rounded-xl bg-black/35 border border-white/10 space-y-0.5">
                       <div className="text-[10px] font-extrabold text-emerald-300 uppercase flex items-center gap-1">
                         <Video className="w-3 h-3" /> Зараз знімається
                       </div>
                       <p className="text-xs text-slate-200 font-medium">{dossier.upcomingProject}</p>
                     </div>
-                  )}
+                  ) : (dossier?.isDeceased || profile?.isDeceased) && (dossier?.lifeDates || profile?.lifeDates) ? (
+                    <div className="px-3 py-2 rounded-xl bg-black/35 border border-white/10 space-y-0.5">
+                      <div className="text-[10px] font-extrabold text-slate-400 uppercase flex items-center gap-1">
+                        🕯️ Роки життя
+                      </div>
+                      <p className="text-xs text-slate-200 font-medium">
+                        {dossier?.lifeDates || profile?.lifeDates}
+                      </p>
+                    </div>
+                  ) : null}
                 </div>
               )}
             </div>

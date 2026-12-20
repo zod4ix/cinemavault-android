@@ -1,4 +1,10 @@
 import { SupportedLanguage } from '../i18n/translations';
+import { MediaItem } from '../types/movie';
+import { fetchNovelties } from './novelties';
+import { cinemetaCatalog } from './cinemeta';
+import { CURATED_CATALOG, dynamicItemsCache, httpGetJson } from './tmdb';
+import { EXTRA_CATALOG } from '../data/extraCatalog';
+import { ActorProfile, fetchActorFilmography, resolveActorProfile } from './actors';
 
 export type AiProvider = 'gemini' | 'groq' | 'openrouter' | 'openai';
 
@@ -31,6 +37,10 @@ export interface AiActorDossier {
   residence?: string;
   latestMovie?: string;
   upcomingProject?: string;
+  birthDate?: string;
+  deathDate?: string;
+  lifeDates?: string;
+  isDeceased?: boolean;
 }
 
 export interface AiTopRecommendation {
@@ -151,6 +161,22 @@ export function looksLikePlotDescription(query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return false;
   const words = q.split(/\s+/).filter(Boolean);
+  // Year / freshness discovery queries (e.g. "фільми 2026", "новинки 2026", "Дай фільми за 2026 рік")
+  if (
+    /(фільм|фільми|кіно|серіал|серіали|мультик|мультфільм|аніме|новинк|найновіш|свіж|останн|movie|movies|film|films|series|latest|fresh|new|фильм|фильмы|кино|сериал|новинк|свеж)/i.test(
+      q
+    ) &&
+    /\b(19\d{2}|20[0-3]\d)\b/.test(q)
+  ) {
+    return true;
+  }
+  if (
+    /^(дай|покажи|підбери|порадь|знайди|порекомендуй|найди|подбери|посоветуй|give me|show me|recommend|хто такий|хто така|про актора|про актрису|біографія|де живе|чи живий|кто такой|кто такая|об актере|биография|who is)\b/i.test(
+      q
+    )
+  ) {
+    return true;
+  }
   if (words.length >= 4) return true;
   if (
     words.length >= 3 &&
@@ -160,7 +186,7 @@ export function looksLikePlotDescription(query: string): boolean {
   ) {
     return true;
   }
-  return /\b(фільм про|фільми з|фільми про|кіно з|кіно про|серіал про|серіали з|мультик про|мультфільм про|де хлопець|де дівчина|про те як|як називається|назва фільму|порекомендуй|що подивитись|що подивитися|що радиш|останні|хто знімався|як знімали|де живе|movie about|film about|movies with|where a guy|what movie|фильм про|фильмы с|фильмы про|кино с|сериал про|мультик про|где парень|как называется)\b/i.test(
+  return /\b(фільм про|фільми з|фільми про|кіно з|кіно про|серіал про|серіали з|мультик про|мультфільм про|де хлопець|де дівчина|про те як|як називається|назва фільму|порекомендуй|що подивитись|що подивитися|що радиш|останні|хто знімався|як знімали|де живе|новинки кіно|свіжі фільми|нові фільми|movie about|film about|movies with|where a guy|what movie|фильм про|фильмы с|фильмы про|кино с|сериал про|мультик про|где парень|как называется)\b/i.test(
     q
   );
 }
@@ -593,33 +619,215 @@ function parseJsonFromAiText(text: string): any {
   }
 }
 
+function extractTargetYear(query: string): number | null {
+  const m = query.match(/\b(19\d{2}|20[0-3]\d)\b/);
+  if (m) return parseInt(m[1], 10);
+  if (
+    /(новинк|найновіш|свіж|цього\s+року|цьогоріч|останні\s+фільм|останні\s+серіал|new\s+release|latest\s+movie|fresh\s+movie|this\s+year|новинки\s+кино|свежие\s+фильм)/i.test(
+      query
+    )
+  ) {
+    return new Date().getFullYear();
+  }
+  return null;
+}
+
+function extractCandidateActorName(query: string, explicitHint?: string): string | null {
+  if (explicitHint && explicitHint.trim().length >= 2) return explicitHint.trim();
+  const clean = query.trim();
+  // Strip common intent prefixes to isolate a potential person name
+  const stripped = clean
+    .replace(
+      /^(хто такий|хто така|про актора|про актрису|біографія|де живе|чи живий|фільми з|фільми за участю|кіно з|останні фільми|останні \d+ фільмів|що радиш подивитися з|що подивитися з|порадь фільм з|порадь з|movies with|films with|starring|actor|about actor|who is|фильмы с|фильмы с участием|об актере|кто такой)\s+/i,
+      ''
+    )
+    .replace(/[?!.,]+$/g, '')
+    .trim();
+  const words = stripped.split(/\s+/).filter(Boolean);
+  const looksLikeNonActor =
+    /(фільм|кіно|серіал|мультик|аніме|новинк|бойовик|комеді|трилер|жахи|фантастик|драма|рік|року|movie|film|series|year|20\d{2}|19\d{2})/i.test(
+      stripped
+    );
+  if (!looksLikeNonActor && words.length >= 1 && words.length <= 4 && stripped.length >= 3) {
+    return stripped;
+  }
+  return null;
+}
+
+async function gatherLiveYearContext(targetYear: number): Promise<{
+  liveItems: MediaItem[];
+  wikiTitles: string[];
+}> {
+  const withTimeout = <T,>(p: Promise<T>, ms: number, fb: T): Promise<T> =>
+    Promise.race([p, new Promise<T>((r) => setTimeout(() => r(fb), ms))]);
+
+  const [novelties, cmMovies, cmSeries, wikiEn] = await Promise.all([
+    withTimeout(fetchNovelties(), 4000, [] as MediaItem[]),
+    withTimeout(cinemetaCatalog('movie', { skip: 0 }), 4000, [] as MediaItem[]),
+    withTimeout(cinemetaCatalog('series', { skip: 0 }), 4000, [] as MediaItem[]),
+    withTimeout(
+      httpGetJson(
+        `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+          `${targetYear} film`
+        )}&srlimit=15&format=json&origin=*`,
+        3500
+      ).catch(() => null),
+      3800,
+      null as any
+    ),
+  ]);
+
+  const pool: MediaItem[] = [
+    ...novelties,
+    ...cmMovies,
+    ...cmSeries,
+    ...CURATED_CATALOG,
+    ...EXTRA_CATALOG,
+    ...Array.from(dynamicItemsCache.values()),
+  ];
+
+  const seen = new Set<string>();
+  const exactYear: MediaItem[] = [];
+  const nearYear: MediaItem[] = [];
+
+  for (const item of pool) {
+    if (!item || !item.title) continue;
+    const key = (item.imdbId || item.originalTitle || item.title).toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (item.year === targetYear) {
+      exactYear.push(item);
+    } else if (item.year === targetYear - 1) {
+      nearYear.push(item);
+    }
+  }
+
+  exactYear.sort((a, b) => (b.rating || 0) - (a.rating || 0));
+  nearYear.sort((a, b) => (b.rating || 0) - (a.rating || 0));
+
+  const wikiTitles: string[] = Array.isArray(wikiEn?.query?.search)
+    ? wikiEn.query.search
+        .map((s: any) => String(s?.title || '').replace(/\s*\(\d{4}\s+film\)$/i, '').trim())
+        .filter((t: string) => t && !/^list of/i.test(t))
+        .slice(0, 12)
+    : [];
+
+  return {
+    liveItems: [...exactYear, ...(exactYear.length < 8 ? nearYear : [])].slice(0, 18),
+    wikiTitles,
+  };
+}
+
+function sanitizeUpcomingText(text: string | undefined, currentYear: number, isDeceased?: boolean): string | undefined {
+  if (isDeceased) return undefined;
+  const clean = (text || '').trim();
+  if (!clean) return undefined;
+  if (/^(none|null|n\/a|немає|нет|—|-)$/i.test(clean)) return undefined;
+  // Guard against stale LLM claims like "вийде у 2025 році" / "will release in 2024" when it's already 2026+
+  const yearMatches = clean.match(/\b(20\d{2})\b/g);
+  if (yearMatches && yearMatches.every((y) => parseInt(y, 10) < currentYear)) {
+    if (/(вийде|очікується|запланован|will\s+release|coming|upcoming|выйдет|ожидается)/i.test(clean)) {
+      return undefined;
+    }
+  }
+  return clean;
+}
+
 /**
  * Resolves any user cinema query (actor bio+filmography+latest/upcoming, plot description,
  * or curated movie picks) into verified structured results strictly in the active app language.
  */
 export async function resolveMoviesByDescription(
   description: string,
-  appLanguage: SupportedLanguage = 'uk'
+  appLanguage: SupportedLanguage = 'uk',
+  options?: { actorHint?: string }
 ): Promise<AiPlotSearchResult> {
   const cfg = getAiSearchConfig();
   if (!cfg.apiKey) {
     throw new Error('AI_KEY_MISSING');
   }
 
+  const now = new Date();
+  const todayIso = now.toISOString().slice(0, 10);
+  const currentYear = now.getFullYear();
+
   const uiLangName =
     appLanguage === 'en' ? 'English' : appLanguage === 'ru' ? 'Russian' : 'Ukrainian';
 
+  const targetYear = extractTargetYear(description);
+  const actorCandidate = extractCandidateActorName(description, options?.actorHint);
+
+  // Pre-LLM Live Grounding: fetch real-world facts in parallel (max ~4.5s)
+  const [liveYearCtx, liveActorCtx] = await Promise.all([
+    targetYear ? gatherLiveYearContext(targetYear) : Promise.resolve(null),
+    actorCandidate
+      ? Promise.race([
+          fetchActorFilmography(actorCandidate).catch(() => null),
+          new Promise<null>((r) => setTimeout(() => r(null), 4500)),
+        ])
+      : Promise.resolve(null),
+  ]);
+
+  const liveProfile: ActorProfile | undefined = liveActorCtx?.profile;
+  const liveActorMovies: MediaItem[] = (liveActorCtx?.movies || [])
+    .slice()
+    .sort((a, b) => (b.year || 0) - (a.year || 0));
+
+  const groundingBlocks: string[] = [
+    `CURRENT REAL-WORLD DATE: ${todayIso} (Current year is ${currentYear}).`,
+    `TEMPORAL REALITY RULE: Years 2023, 2024, 2025, and earlier in ${currentYear} are IN THE PAST. NEVER claim a 2024 or 2025 movie "will be released in 2025" or is "upcoming". Only projects confirmed for late ${currentYear} or ${currentYear + 1}+ may be called upcoming.`,
+  ];
+
+  if (liveProfile) {
+    const actorFactsLines = [
+      `VERIFIED LIVE PERSON FACTS (from Wikidata / Wikipedia / IMDb — treat as ground truth!):`,
+      `- Name: ${liveProfile.name} (English: ${liveProfile.englishName})`,
+      liveProfile.birthDate ? `- Birth date: ${liveProfile.birthDate}` : '',
+      liveProfile.deathDate
+        ? `- Death date: ${liveProfile.deathDate} (DECEASED! STRICTLY FORBIDDEN to say they are alive, currently filming, or have upcoming projects. Set "upcomingProject" to null and mention their passing accurately in bio.)`
+        : `- Status: Living (no death record on Wikidata)`,
+      liveProfile.lifeDates ? `- Life dates: ${liveProfile.lifeDates}` : '',
+      liveProfile.residence ? `- Place/Residence: ${liveProfile.residence}` : '',
+      liveProfile.bio ? `- Wikipedia summary: ${liveProfile.bio}` : '',
+      liveActorMovies.length > 0
+        ? `- Verified recent credits (newest first): ${liveActorMovies
+            .slice(0, 10)
+            .map((m) => `${m.originalTitle || m.title} (${m.year || '?'})`)
+            .join('; ')}`
+        : '',
+    ].filter(Boolean);
+    groundingBlocks.push(actorFactsLines.join('\n'));
+  }
+
+  if (targetYear && liveYearCtx) {
+    const yearLines = [
+      `USER REQUESTED YEAR / FRESHNESS FOCUS: ${targetYear}.`,
+      `STRICT YEAR ACCURACY: Prioritize verified ${targetYear} releases. Do NOT return old 2010-2023 movies when the user asked for ${targetYear}!`,
+      liveYearCtx.liveItems.length > 0
+        ? `VERIFIED LIVE ${targetYear} CATALOG TITLES: ${liveYearCtx.liveItems
+            .map((m) => `${m.originalTitle || m.title} [${m.mediaType}, ${m.year}]`)
+            .join('; ')}`
+        : '',
+      liveYearCtx.wikiTitles.length > 0
+        ? `VERIFIED WIKIPEDIA ${targetYear} FILMS: ${liveYearCtx.wikiTitles.join('; ')}`
+        : '',
+    ].filter(Boolean);
+    groundingBlocks.push(yearLines.join('\n'));
+  }
+
   const prompt = `You are CinemaVault PRO's luxury concierge film encyclopedia.
+${groundingBlocks.join('\n\n')}
+
 User query: "${description.trim()}"
 
 Determine if the user is asking about a PERSON/ACTOR/DIRECTOR ("actor") or MOVIE RECOMMENDATIONS/PLOT ("movies"):
-- For "actor" queries (e.g. "Сільвестр Сталлоне", "фільми з Арманом Ассанте", "останні 5 фільмів Скарлетт Йоханссон", "Що радиш подивитися з Джекі Чаном"):
-  1) Fill "actorInfo" with verified facts: localized "name", exact official IMDb English "englishName" (fix typos like Арман Асанте -> Armand Assante), concise 2-sentence "bio", "residence" (where they live), "latestMovie" (most recent released film/series + year), "upcomingProject" (what they are currently filming / upcoming project).
+- For "actor" queries (e.g. "Сільвестр Сталлоне", "Ален Делон", "фільми з Арманом Ассанте", "останні 5 фільмів Скарлетт Йоханссон"):
+  1) Fill "actorInfo" strictly using verified facts above: localized "name", exact official IMDb English "englishName", concise 2-sentence "bio" (reflecting whether they are living or deceased!), "residence" (or null if deceased), "latestMovie" (most recent released film/series + year), "upcomingProject" (ONLY if living AND genuinely in production for ${currentYear}+; set to null if deceased or no confirmed future project).
   2) Fill "suggestions" with 6 to 8 verified real films/series featuring them (if user asked for latest N films, sort newest first!).
   3) Fill "topRecommendation" with the single best must-watch film first + why to watch it.
-- For "movies" queries (e.g. "фільм про Титанік", "підбери трилер"):
+- For "movies" queries (e.g. "Дай фільми за 2026 рік", "фільм про Титанік", "підбери трилер"):
   1) Set "queryType": "movies", "actorInfo": null.
-  2) Fill "topRecommendation" + 6 to 8 exact real titles in "suggestions".
+  2) Fill "topRecommendation" + 6 to 8 exact real titles in "suggestions" matching the user's requested year/genre/plot. If the user asked for ${targetYear || currentYear}, use verified ${targetYear || currentYear} releases from the live context above!
 
 STRICT ACCURACY & LANGUAGE RULES:
 - Every "englishTitle" MUST be the exact official IMDb/TMDB English title (never invent titles or mix up casts/years).
@@ -634,15 +842,15 @@ Return ONLY valid JSON:
   "actorInfo": {
     "name": "Actor name in ${uiLangName}",
     "englishName": "Exact IMDb English name",
-    "bio": "2 concise sentences about career and signature style",
-    "residence": "City/region where they live",
+    "bio": "2 concise sentences about career and current/historical status",
+    "residence": "City/region where they live (or null if deceased)",
     "latestMovie": "Latest released film (Year)",
-    "upcomingProject": "Current/upcoming project in production"
+    "upcomingProject": "Confirmed ${currentYear}+ project in production, or null if none/deceased"
   },
   "topRecommendation": {
     "englishTitle": "Exact English title",
     "localTitle": "Title in ${uiLangName}",
-    "year": 1997,
+    "year": ${targetYear || currentYear},
     "whyWatch": "1-2 crisp sentences why to watch this first"
   },
   "filmingHighlights": [
@@ -657,7 +865,7 @@ Return ONLY valid JSON:
     {
       "englishTitle": "Exact official IMDb English title",
       "localTitle": "Official title in ${uiLangName}",
-      "year": 1999,
+      "year": ${targetYear || currentYear},
       "mediaType": "movie",
       "reason": "1 short sentence",
       "castHighlight": "2-3 key stars",
@@ -767,7 +975,7 @@ Keep "filmingHighlights" to 3 items and "suggestions" to 6-8 items. mediaType mu
 
   const parsed = parseJsonFromAiText(rawText);
 
-  const suggestions: AiMovieSuggestion[] = Array.isArray(parsed?.suggestions)
+  let suggestions: AiMovieSuggestion[] = Array.isArray(parsed?.suggestions)
     ? parsed.suggestions
         .filter((s: any) => s && (s.englishTitle || s.localTitle))
         .slice(0, 8)
@@ -785,6 +993,42 @@ Keep "filmingHighlights" to 3 items and "suggestions" to 6-8 items. mediaType mu
         }))
     : [];
 
+  // Post-LLM Year Reality Verification: if user explicitly requested a year (e.g. 2026),
+  // ensure we prioritize that year and supplement from verified live catalog hits if LLM returned old titles.
+  if (targetYear && liveYearCtx && liveYearCtx.liveItems.length > 0) {
+    const exactSuggestions = suggestions.filter((s) => s.year === targetYear);
+    if (exactSuggestions.length < 4) {
+      const seenEn = new Set(exactSuggestions.map((s) => s.englishTitle.toLowerCase()));
+      const supplemented: AiMovieSuggestion[] = [...exactSuggestions];
+      for (const item of liveYearCtx.liveItems) {
+        if (item.year !== targetYear) continue;
+        if (supplemented.length >= 8) break;
+        const enTitle = (item.originalTitle || item.title).trim();
+        if (seenEn.has(enTitle.toLowerCase())) continue;
+        seenEn.add(enTitle.toLowerCase());
+        supplemented.push({
+          englishTitle: enTitle,
+          localTitle: item.title,
+          year: item.year,
+          mediaType: item.mediaType,
+          reason:
+            appLanguage === 'en'
+              ? `Verified ${targetYear} release`
+              : appLanguage === 'ru'
+                ? `Проверенный релиз ${targetYear} года`
+                : `Перевірений реліз ${targetYear} року`,
+        });
+      }
+      if (supplemented.length >= 4) {
+        suggestions = supplemented;
+      } else {
+        // Keep exact year items first, then remaining suggestions
+        const rest = suggestions.filter((s) => s.year !== targetYear);
+        suggestions = [...supplemented, ...rest].slice(0, 8);
+      }
+    }
+  }
+
   const filmingHighlights: AiFilmingHighlight[] = Array.isArray(parsed?.filmingHighlights)
     ? parsed.filmingHighlights
         .filter((h: any) => h && (h.title || h.detail))
@@ -797,7 +1041,7 @@ Keep "filmingHighlights" to 3 items and "suggestions" to 6-8 items. mediaType mu
     : [];
 
   const rawActor = parsed?.actorInfo;
-  const actorInfo: AiActorDossier | undefined =
+  let actorInfo: AiActorDossier | undefined =
     rawActor && (rawActor.bio || rawActor.englishName || rawActor.name)
       ? {
           name: String(rawActor.name || rawActor.englishName || '').trim(),
@@ -808,6 +1052,45 @@ Keep "filmingHighlights" to 3 items and "suggestions" to 6-8 items. mediaType mu
           upcomingProject: String(rawActor.upcomingProject || '').trim() || undefined,
         }
       : undefined;
+
+  // Post-LLM Person Reality Verification: verify birth/death dates & block "currently filming" hallucinations
+  if (actorInfo) {
+    let verifiedProfile = liveProfile;
+    if (!verifiedProfile && (actorInfo.englishName || actorInfo.name)) {
+      verifiedProfile = await Promise.race([
+        resolveActorProfile(actorInfo.name, actorInfo.englishName).catch(() => undefined),
+        new Promise<undefined>((r) => setTimeout(() => r(undefined), 3000)),
+      ]);
+    }
+    if (verifiedProfile) {
+      actorInfo.birthDate = verifiedProfile.birthDate;
+      actorInfo.deathDate = verifiedProfile.deathDate;
+      actorInfo.lifeDates = verifiedProfile.lifeDates;
+      actorInfo.isDeceased = Boolean(verifiedProfile.isDeceased);
+      if (verifiedProfile.residence && !actorInfo.residence) {
+        actorInfo.residence = verifiedProfile.residence;
+      }
+      if (verifiedProfile.isDeceased) {
+        // Never allow "currently filming / upcoming movie" for a deceased actor
+        actorInfo.upcomingProject = undefined;
+        if (actorInfo.residence && /^(null|none|—|-)$/i.test(actorInfo.residence)) {
+          actorInfo.residence = undefined;
+        }
+      } else {
+        actorInfo.upcomingProject = sanitizeUpcomingText(
+          actorInfo.upcomingProject,
+          currentYear,
+          false
+        );
+      }
+    } else {
+      actorInfo.upcomingProject = sanitizeUpcomingText(
+        actorInfo.upcomingProject,
+        currentYear,
+        false
+      );
+    }
+  }
 
   const rawTop = parsed?.topRecommendation;
   const topRecommendation: AiTopRecommendation | undefined =
@@ -864,7 +1147,8 @@ export async function fetchAiActorDossier(
         : appLanguage === 'ru'
           ? `Информация об актере ${clean}, где живет, последний фильм, где сейчас снимается и что посмотреть`
           : `Про актора ${clean}: коротка біографія, де живе, останній фільм, в якому зараз знімається, фільмографія та рекомендація що подивитись`,
-      appLanguage
+      appLanguage,
+      { actorHint: clean }
     );
     const out = {
       dossier: res.actorInfo,

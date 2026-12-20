@@ -354,6 +354,35 @@ test('11. Autonomous Self-Healing OTA Remote Config, Worker Cron, GitHub Daily P
   );
 });
 
+// 12. AI Live Grounding, Temporal Reality Check, 2026 Releases & Actor Life Dates (v3.8.9)
+test('12. AI Live Grounding, Temporal Reality Check, Year Discovery & Actor Life Dates (v3.8.9)', () => {
+  const actorsTs = fs.readFileSync(path.resolve('src/services/actors.ts'), 'utf8');
+  assert(
+    actorsTs.includes('P569') && actorsTs.includes('P570') && actorsTs.includes('isDeceased') && actorsTs.includes('lifeDates'),
+    'actors.ts must resolve birthDate (P569), deathDate (P570), isDeceased and lifeDates from Wikidata'
+  );
+
+  const aiTs = fs.readFileSync(path.resolve('src/services/aiSearch.ts'), 'utf8');
+  assert(
+    aiTs.includes('extractTargetYear') &&
+      aiTs.includes('gatherLiveYearContext') &&
+      aiTs.includes('sanitizeUpcomingText') &&
+      aiTs.includes('CURRENT REAL-WORLD DATE'),
+    'aiSearch.ts must inject current date, live year releases and sanitize deceased/stale upcoming claims'
+  );
+
+  const aiModal = fs.readFileSync(path.resolve('src/components/AiResultsModal.tsx'), 'utf8');
+  const actorModal = fs.readFileSync(path.resolve('src/components/ActorModal.tsx'), 'utf8');
+  assert(
+    aiModal.includes('lifeDates') && aiModal.includes('isDeceased'),
+    'AiResultsModal.tsx must display actor lifeDates and hide filming badge when deceased'
+  );
+  assert(
+    actorModal.includes('lifeDates') && actorModal.includes('isDeceased'),
+    'ActorModal.tsx must display actor lifeDates and hide filming badge when deceased'
+  );
+});
+
 console.log(`\n==========================================================`);
 console.log(`📊 QA Test Summary: ${passed} Passed, ${failed} Failed`);
 console.log(`==========================================================`);

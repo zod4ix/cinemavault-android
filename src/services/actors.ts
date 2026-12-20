@@ -22,6 +22,10 @@ export interface ActorProfile {
   moviesCount?: number;
   bio?: string;
   residence?: string;
+  birthDate?: string;
+  deathDate?: string;
+  lifeDates?: string;
+  isDeceased?: boolean;
 }
 
 const actorProfileCache = new Map<string, ActorProfile>();
@@ -100,6 +104,16 @@ const KNOWN_EN_ALIASES: Record<string, string> = {
   'кіану ривз': 'Keanu Reeves',
   'скарлетт йоханссон': 'Scarlett Johansson',
   'скарлет йохансон': 'Scarlett Johansson',
+  'ален делон': 'Alain Delon',
+  'алена делона': 'Alain Delon',
+  'аленом делоном': 'Alain Delon',
+  'брюс вілліс': 'Bruce Willis',
+  'брюса вілліса': 'Bruce Willis',
+  'джин гекмен': 'Gene Hackman',
+  'девід лінч': 'David Lynch',
+  'меггі сміт': 'Maggie Smith',
+  'вел кілмер': 'Val Kilmer',
+  'мішель трахтенберг': 'Michelle Trachtenberg',
 };
 for (const star of POPULAR_STARS_SEED) {
   KNOWN_EN_ALIASES[normActorKey(star.name)] = star.englishName;
@@ -113,8 +127,56 @@ export function resolveEnglishActorName(name: string): string {
   return transliterateToEnglish(name.trim());
 }
 
+function parseWikidataDate(claims: any, prop: string): string | undefined {
+  const raw = claims?.[prop]?.[0]?.mainsnak?.datavalue?.value?.time;
+  if (!raw || typeof raw !== 'string') return undefined;
+  const m = raw.match(/^[+-]?(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return undefined;
+  const [, y, mo, d] = m;
+  if (y === '0000') return undefined;
+  return `${y}-${mo}-${d}`;
+}
+
+function formatLifeDate(iso: string): string {
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return iso;
+  const [, y, mo, d] = m;
+  if (mo === '00' || d === '00') return y;
+  return `${d}.${mo}.${y}`;
+}
+
+function computeAgeYears(birthIso: string, refDate: Date = new Date()): number | null {
+  const m = birthIso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return null;
+  const by = parseInt(m[1], 10);
+  const bm = parseInt(m[2], 10) || 1;
+  const bd = parseInt(m[3], 10) || 1;
+  let age = refDate.getFullYear() - by;
+  const curM = refDate.getMonth() + 1;
+  const curD = refDate.getDate();
+  if (curM < bm || (curM === bm && curD < bd)) {
+    age--;
+  }
+  return age >= 0 && age < 130 ? age : null;
+}
+
+function buildLifeDatesLabel(birthDate?: string, deathDate?: string): string | undefined {
+  if (!birthDate && !deathDate) return undefined;
+  if (birthDate && deathDate) {
+    return `${formatLifeDate(birthDate)} — ${formatLifeDate(deathDate)}`;
+  }
+  if (deathDate) {
+    return `† ${formatLifeDate(deathDate)}`;
+  }
+  if (birthDate) {
+    const age = computeAgeYears(birthDate);
+    return age !== null ? `${formatLifeDate(birthDate)} (${age} р.)` : formatLifeDate(birthDate);
+  }
+  return undefined;
+}
+
 /**
- * Fetches actor portrait & IMDb person ID from keyless public APIs (IMDb Suggestions -> TVMaze -> Wikidata).
+ * Fetches actor portrait, IMDb person ID, and verified life dates (birth/death) from keyless public APIs (IMDb Suggestions -> TVMaze -> Wikidata -> Wikipedia).
  */
 export async function resolveActorProfile(
   rawName: string,
@@ -130,6 +192,9 @@ export async function resolveActorProfile(
   let photoUrl = '';
   let imdbPersonId: string | undefined;
   let knownFor = hintKnownFor || '';
+  let birthDate: string | undefined;
+  let deathDate: string | undefined;
+  let residence: string | undefined;
 
   // 1. IMDb suggestion endpoint (returns real actor portrait URL + nm... ID + knownFor!)
   try {
@@ -174,35 +239,58 @@ export async function resolveActorProfile(
     }
   }
 
-  // 3. Fallback: Wikidata P18 portrait image
-  if (!photoUrl) {
-    try {
-      const wdSearch = await httpGetJson(
-        `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(cleanName)}&language=uk&uselang=en&type=item&limit=4&format=json&origin=*`,
+  // 3. Always query Wikidata for verified birth/death dates (P569/P570), IMDb ID (P345) & portrait fallback (P18)
+  try {
+    const wdSearch = await httpGetJson(
+      `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(cleanName)}&language=uk&uselang=en&type=item&limit=5&format=json&origin=*`,
+      3500
+    );
+    let hits: any[] = Array.isArray(wdSearch?.search) ? wdSearch.search : [];
+    if (hits.length === 0 && enName && enName.toLowerCase() !== cleanName.toLowerCase()) {
+      const wdSearchEn = await httpGetJson(
+        `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(enName)}&language=en&uselang=en&type=item&limit=5&format=json&origin=*`,
         3500
       );
-      const qid = wdSearch?.search?.[0]?.id;
-      if (qid) {
-        const wdEnt = await httpGetJson(
-          `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${qid}&props=claims&format=json&origin=*`,
-          3500
-        );
-        const claims = wdEnt?.entities?.[qid]?.claims;
+      hits = Array.isArray(wdSearchEn?.search) ? wdSearchEn.search : [];
+    }
+    const personHit =
+      hits.find((h) => /actor|actress|director|filmmaker|актор|актриса|режисер/i.test(String(h?.description || ''))) ||
+      hits[0];
+    const qid = personHit?.id;
+    if (qid) {
+      const wdEnt = await httpGetJson(
+        `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${qid}&props=claims|labels&languages=uk|en&format=json&origin=*`,
+        3500
+      );
+      const entity = wdEnt?.entities?.[qid];
+      const claims = entity?.claims;
+      if (!photoUrl) {
         const p18 = claims?.P18?.[0]?.mainsnak?.datavalue?.value;
         if (p18) {
           photoUrl = `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(p18)}?width=400`;
         }
-        if (!imdbPersonId) {
-          const p345 = claims?.P345?.[0]?.mainsnak?.datavalue?.value;
-          if (p345 && String(p345).startsWith('nm')) imdbPersonId = String(p345);
-        }
       }
-    } catch {
-      // ignore
+      if (!imdbPersonId) {
+        const p345 = claims?.P345?.[0]?.mainsnak?.datavalue?.value;
+        if (p345 && String(p345).startsWith('nm')) imdbPersonId = String(p345);
+      }
+      birthDate = parseWikidataDate(claims, 'P569');
+      deathDate = parseWikidataDate(claims, 'P570');
+      const resQid = claims?.P551?.[0]?.mainsnak?.datavalue?.value?.id || claims?.P19?.[0]?.mainsnak?.datavalue?.value?.id;
+      if (resQid) {
+        const placeEnt = await httpGetJson(
+          `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${resQid}&props=labels&languages=uk|en&format=json&origin=*`,
+          2500
+        ).catch(() => null);
+        const placeLabels = placeEnt?.entities?.[resQid]?.labels;
+        residence = placeLabels?.uk?.value || placeLabels?.en?.value || undefined;
+      }
     }
+  } catch {
+    // ignore
   }
 
-  // 4. Concise Wikipedia bio fallback (zero key needed)
+  // 4. Concise Wikipedia bio fallback (zero key needed) — check UK then EN
   let bio = '';
   try {
     const wikiUk = await httpGetJson(
@@ -210,9 +298,20 @@ export async function resolveActorProfile(
       2500
     ).catch(() => null);
     if (wikiUk?.extract && wikiUk.type !== 'disambiguation') {
-      bio = String(wikiUk.extract).split(/(?<=[.!?])\s+/).slice(0, 2).join(' ');
+      bio = String(wikiUk.extract).split(/(?<=[.!?])\s+/).slice(0, 3).join(' ');
+    } else if (enName) {
+      const wikiEn = await httpGetJson(
+        `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(enName.replace(/\s+/g, '_'))}`,
+        2500
+      ).catch(() => null);
+      if (wikiEn?.extract && wikiEn.type !== 'disambiguation') {
+        bio = String(wikiEn.extract).split(/(?<=[.!?])\s+/).slice(0, 3).join(' ');
+      }
     }
   } catch {}
+
+  const isDeceased = Boolean(deathDate);
+  const lifeDates = buildLifeDatesLabel(birthDate, deathDate);
 
   const profile: ActorProfile = {
     id: imdbPersonId || `actor-${key.replace(/\s+/g, '-')}`,
@@ -222,6 +321,11 @@ export async function resolveActorProfile(
     photoUrl: photoUrl || createActorAvatarFallback(cleanName),
     knownFor,
     bio: bio || undefined,
+    residence,
+    birthDate,
+    deathDate,
+    lifeDates,
+    isDeceased,
   };
   actorProfileCache.set(key, profile);
   return profile;
