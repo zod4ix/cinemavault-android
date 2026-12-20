@@ -20,7 +20,8 @@ import {
   ApkDownloadProgress,
   VINEGRET_PORTAL_URL,
 } from '../services/updater';
-import { selfHealService } from '../services/selfHeal';
+import { selfHealService, DiagnosticReport } from '../services/selfHeal';
+import { remoteConfigService } from '../services/remoteConfig';
 import { useLanguage } from '../i18n/LanguageContext';
 
 interface UpdateModalProps {
@@ -42,6 +43,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const [isChecking, setIsChecking] = useState(false);
   const [isHealing, setIsHealing] = useState(false);
   const [healDoneMsg, setHealDoneMsg] = useState<string | null>(null);
+  const [diagReport, setDiagReport] = useState<DiagnosticReport | null>(null);
+  const otaManifest = remoteConfigService.getManifest();
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [apkProgress, setApkProgress] = useState<ApkDownloadProgress>({
     status: 'idle',
@@ -93,15 +96,15 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     setIsHealing(true);
     setHealDoneMsg(null);
     try {
-      const fixed = await selfHealService.inspectAndRepair();
-      await selfHealService.regenerateTransientCaches();
+      const report = await selfHealService.runFullDiagnosticAndHeal();
+      setDiagReport(report);
       onRegenerateApp();
+      const okCount = report.checks.filter((c) => c.ok).length;
       setHealDoneMsg(
-        fixed > 0
-          ? `Виправлено ${fixed} пошкоджених записів та оновлено потоки!`
-          : 'Діагностику завершено: всі модулі, бази та стрім-потоки регенеровано!'
+        report.repairedStorageCount > 0
+          ? `Виправлено ${report.repairedStorageCount} записів, OTA v${report.manifestVersion} синхронізовано (${okCount}/${report.checks.length} вузлів ОК)!`
+          : `Самодіагностика завершена: ${okCount}/${report.checks.length} модулів активні • OTA v${report.manifestVersion} • ${report.healthyStreamsCount} потоків`
       );
-      setTimeout(() => setHealDoneMsg(null), 4000);
     } finally {
       setIsHealing(false);
     }
@@ -296,11 +299,19 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               <div className="space-y-0.5">
                 <h3 className="text-xs sm:text-sm font-extrabold text-white flex items-center gap-2">
                   <ShieldCheck className="w-4 h-4 text-blue-400" />
-                  <span>Автоматичне самовідновлення та регенерація</span>
+                  <span>Автоматичне самовідновлення та OTA-ремонт</span>
                 </h3>
                 <p className="text-[11px] text-slate-400">
-                  Очищує застарілі кеші, перевіряє цілісність збережених даних та перезапускає всі стрімінг-вузли.
+                  Синхронізує живі дзеркала й потоки з Cloudflare/GitHub без оновлення додатку, тестує всі вузли та очищує кеш.
                 </p>
+                {otaManifest && (
+                  <p className="text-[10px] text-emerald-400/90 font-semibold">
+                    OTA Маніфест v{otaManifest.version} • {Object.keys(otaManifest.hlsNodes || {}).length + (otaManifest.extraHlsChannels?.length || 0)} потоків
+                    {otaManifest.healthSummary?.lastProbeIso
+                      ? ` • Перевірка: ${new Date(otaManifest.healthSummary.lastProbeIso).toLocaleString('uk-UA')}`
+                      : ''}
+                  </p>
+                )}
               </div>
               <button
                 onClick={handleSelfHeal}
@@ -317,6 +328,24 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
               <div className="p-2.5 rounded-xl bg-emerald-950/70 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center gap-2 animate-fadeIn">
                 <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                 <span>{healDoneMsg}</span>
+              </div>
+            )}
+
+            {diagReport && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 animate-fadeIn">
+                {diagReport.checks.map((chk) => (
+                  <div
+                    key={chk.id}
+                    className={`px-3 py-2 rounded-xl border text-[11px] flex items-center justify-between gap-2 ${
+                      chk.ok
+                        ? 'bg-emerald-950/35 border-emerald-500/25 text-emerald-200'
+                        : 'bg-amber-950/35 border-amber-500/30 text-amber-200'
+                    }`}
+                  >
+                    <span className="font-bold truncate">{chk.label}</span>
+                    <span className="text-[10px] opacity-90 shrink-0">{chk.detail}</span>
+                  </div>
+                ))}
               </div>
             )}
           </div>

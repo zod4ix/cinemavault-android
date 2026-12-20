@@ -27,6 +27,7 @@ import {
 } from '../types/sports';
 import { sportsService, resolveTeamLogo } from '../services/sports';
 import { isStrmFreeEmbedUrl, resolveStrmFreeLiveStream } from '../services/streamExtractor';
+import { remoteConfigService } from '../services/remoteConfig';
 
 interface SportsHubProps {
   onBackHome: () => void;
@@ -211,6 +212,10 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
     if (!activePlayback || activePlayback.streams.length <= 1) return;
     if (!isManual) {
       failedIndicesRef.current.add(activePlayback.activeIndex);
+      const failedNode = activePlayback.streams[activePlayback.activeIndex];
+      if (failedNode?.url) {
+        remoteConfigService.reportBrokenUrl(failedNode.url, 'sports').catch(() => {});
+      }
     } else {
       failedIndicesRef.current.clear();
     }

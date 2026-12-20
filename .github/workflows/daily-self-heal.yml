@@ -1,0 +1,54 @@
+name: Daily Autonomous Self-Heal & Functional QA
+
+on:
+  schedule:
+    # Runs every day at 06:15 UTC (09:15 Kyiv)
+    - cron: '15 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  self-heal-and-verify:
+    name: Probe Streams, Auto-Repair OTA Config & Verify Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Automated QA Test Suite
+        run: npm run test
+
+      - name: Verify Production TypeScript & Vite Build
+        run: npm run build
+
+      - name: Run Daily Live Stream Probe & OTA Auto-Repair
+        env:
+          SELF_HEAL_TOKEN: ${{ secrets.SELF_HEAL_TOKEN }}
+          ADMIN_SECRET: ${{ secrets.ADMIN_SECRET }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: node scripts/daily_self_heal.mjs
+
+      - name: Commit Repaired OTA Manifest (if changed)
+        run: |
+          git config user.name "CinemaVault Self-Heal Bot"
+          git config user.email "bot@vinegret.net"
+          if ! git diff --quiet public/remote-config.json; then
+            git add public/remote-config.json
+            git commit -m "chore(ota): daily auto-repaired streams & mirrors [skip ci]"
+            git push
+          else
+            echo "No OTA manifest changes needed today."
+          fi

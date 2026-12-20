@@ -46,3 +46,21 @@ CREATE TABLE IF NOT EXISTS bot_config (
 INSERT OR IGNORE INTO bot_config (k, v) VALUES
   ('card_1', 'Варіант 1 (Картка UA / Monobank / Приват): налаштуйте через /setcard1 Номер_картки_та_ПІБ'),
   ('card_2', 'Варіант 2 (Міжнародна картка / Wise / Revolut / USDT): налаштуйте через /setcard2 Реквізити');
+
+-- Autonomous Self-Healing & OTA Remote Config tables (v3.8.8+)
+CREATE TABLE IF NOT EXISTS remote_config (
+  config_key TEXT PRIMARY KEY,
+  config_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  updated_by TEXT
+);
+
+CREATE TABLE IF NOT EXISTS health_reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source TEXT NOT NULL,              -- 'cron' | 'github' | 'client'
+  total_checked INTEGER NOT NULL DEFAULT 0,
+  healthy_count INTEGER NOT NULL DEFAULT 0,
+  repaired_count INTEGER NOT NULL DEFAULT 0,
+  details_json TEXT,
+  created_at INTEGER NOT NULL
+);

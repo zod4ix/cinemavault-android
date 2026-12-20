@@ -1,5 +1,6 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import type { SupportedLanguage } from '../i18n/translations';
+import { remoteConfigService } from './remoteConfig';
 
 export type TrackLangCode = 'uk' | 'en' | 'ru' | 'other';
 
@@ -88,31 +89,36 @@ export const STRMFREE_MIRRORS = [
   'https://streamfree.top',
 ] as const;
 
+export function getEffectiveStrmFreeMirrors(): string[] {
+  return remoteConfigService.getStrmFreeMirrors(STRMFREE_MIRRORS);
+}
+
 let activeStrmFreeMirror: string | null = null;
 const failedStrmFreeMirrors = new Map<string, number>();
 const STRMFREE_MIRROR_COOLDOWN_MS = 3 * 60 * 1000;
 
 export function getActiveStrmFreeBase(): string {
   const now = Date.now();
+  const mirrors = getEffectiveStrmFreeMirrors();
   if (!activeStrmFreeMirror) {
     try {
       const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(STRMFREE_MIRROR_STORAGE_KEY) : null;
-      if (saved && STRMFREE_MIRRORS.includes(saved as any)) {
+      if (saved && mirrors.includes(saved)) {
         activeStrmFreeMirror = saved;
       }
     } catch {}
   }
-  if (activeStrmFreeMirror) {
+  if (activeStrmFreeMirror && mirrors.includes(activeStrmFreeMirror)) {
     const failedAt = failedStrmFreeMirrors.get(activeStrmFreeMirror);
     if (!failedAt || now - failedAt >= STRMFREE_MIRROR_COOLDOWN_MS) {
       return activeStrmFreeMirror;
     }
   }
-  const healthy = STRMFREE_MIRRORS.find((m) => {
+  const healthy = mirrors.find((m) => {
     const failedAt = failedStrmFreeMirrors.get(m);
     return !failedAt || now - failedAt >= STRMFREE_MIRROR_COOLDOWN_MS;
   });
-  return healthy || STRMFREE_MIRRORS[0];
+  return healthy || mirrors[0];
 }
 
 function setActiveStrmFreeBase(base: string): void {
@@ -128,7 +134,7 @@ function setActiveStrmFreeBase(base: string): void {
 export function markStrmFreeMirrorFailed(baseOrUrl: string): void {
   try {
     const origin = baseOrUrl.startsWith('http') ? new URL(baseOrUrl).origin : baseOrUrl;
-    if (STRMFREE_MIRRORS.includes(origin as any)) {
+    if (getEffectiveStrmFreeMirrors().includes(origin)) {
       failedStrmFreeMirrors.set(origin, Date.now());
       if (activeStrmFreeMirror === origin) {
         activeStrmFreeMirror = null;
@@ -140,6 +146,9 @@ export function markStrmFreeMirrorFailed(baseOrUrl: string): void {
 export function isStrmFreeEmbedUrl(url: string): boolean {
   if (!url) return false;
   const low = url.toLowerCase();
+  if (low.includes('/embed/') && getEffectiveStrmFreeMirrors().some((m) => low.startsWith(m.toLowerCase()))) {
+    return true;
+  }
   return (
     low.includes('strmfree.st/embed/') ||
     low.includes('strmfree.pk/embed/') ||
@@ -150,7 +159,10 @@ export function isStrmFreeEmbedUrl(url: string): boolean {
 export function rewriteStrmFreeUrlToActiveMirror(url: string): string {
   if (!url) return url;
   const active = getActiveStrmFreeBase();
-  return url.replace(/^https?:\/\/(?:strmfree\.st|strmfree\.pk|streamfree\.top)/i, active);
+  const hostsPattern = getEffectiveStrmFreeMirrors()
+    .map((m) => m.replace(/^https?:\/\//i, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('|');
+  return url.replace(new RegExp(`^https?:\\/\\/(?:${hostsPattern})`, 'i'), active);
 }
 
 export async function fetchStrmFreeJsonWithFailover<T = any>(
@@ -158,10 +170,11 @@ export async function fetchStrmFreeJsonWithFailover<T = any>(
   timeoutMs = 2600
 ): Promise<{ data: T; base: string } | null> {
   const preferred = getActiveStrmFreeBase();
+  const mirrors = getEffectiveStrmFreeMirrors();
   const now = Date.now();
   const ordered = [
     preferred,
-    ...STRMFREE_MIRRORS.filter((m) => m !== preferred),
+    ...mirrors.filter((m) => m !== preferred),
   ].sort((a, b) => {
     const fa = failedStrmFreeMirrors.get(a) || 0;
     const fb = failedStrmFreeMirrors.get(b) || 0;
@@ -202,6 +215,10 @@ const REZKA_MIRROR_HOSTS = [
   'api.embess.ws',
   'api.delivembd.ws',
 ];
+
+function getEffectiveRezkaMirrors(): string[] {
+  return remoteConfigService.getRezkaMirrors(REZKA_MIRROR_HOSTS);
+}
 
 const ZETVIDEO_HOSTS = ['zetvideo.net', 'video.zetvideo.net'];
 
@@ -484,7 +501,7 @@ export function isRezkaDirectMirrorUrl(url?: string): boolean {
   if (!url) return false;
   try {
     const host = new URL(url, 'https://localhost').hostname.toLowerCase();
-    return REZKA_MIRROR_HOSTS.includes(host);
+    return getEffectiveRezkaMirrors().includes(host);
   } catch {
     return false;
   }
@@ -578,7 +595,7 @@ export function getCachedAnyRezkaStream(
     if (direct) return direct;
   }
   if (imdbId && imdbId.startsWith('tt')) {
-    const orderedHosts = [...REZKA_MIRROR_HOSTS].sort((a, b) => {
+    const orderedHosts = getEffectiveRezkaMirrors().sort((a, b) => {
       if (a === fastestMirrorHost) return -1;
       if (b === fastestMirrorHost) return 1;
       return 0;
@@ -614,7 +631,7 @@ export async function extractDirectStreamFromEmbedUrl(
     const u = new URL(embedUrl);
     host = u.hostname.toLowerCase();
     isZet = ZETVIDEO_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
-    if (!REZKA_MIRROR_HOSTS.includes(host) && !isZet) return null;
+    if (!getEffectiveRezkaMirrors().includes(host) && !isZet) return null;
     const imdbMatch = u.pathname.match(/\/embed\/imdb\/(tt\d+)/i);
     keyPart = imdbMatch ? imdbMatch[1] : u.pathname;
   } catch {
@@ -702,7 +719,7 @@ export async function extractDirectStreamByImdb(
 ): Promise<ExtractedStreamResult | null> {
   if (!imdbId || !imdbId.startsWith('tt')) return null;
 
-  for (const host of REZKA_MIRROR_HOSTS) {
+  for (const host of getEffectiveRezkaMirrors()) {
     const cached = streamCache.get(`${host}:${imdbId}:s${season}e${episode}`);
     if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
       return withLanguagePreference(cached.data, appLanguage);
@@ -824,7 +841,7 @@ export async function resolveStrmFreeLiveStream(
     const rawEmbedUrl = best.url!;
     const embedUrl = rawEmbedUrl.startsWith('/')
       ? `${healthyBase}${rawEmbedUrl}`
-      : rawEmbedUrl.replace(/^https?:\/\/(?:strmfree\.st|strmfree\.pk|streamfree\.top)/i, healthyBase);
+      : rewriteStrmFreeUrlToActiveMirror(rawEmbedUrl);
     let hlsUrl: string | undefined;
 
     // Extract direct .m3u8 URL to bypass JWPlayer, SwarmCloud P2P, and popunder ads

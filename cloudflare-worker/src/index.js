@@ -1828,9 +1828,299 @@ export default {
         return jsonRes(data);
       }
 
+      // ─────────────────────── AUTONOMOUS SELF-HEAL & OTA REMOTE CONFIG ───────────────────────
+      if (path === '/api/self-heal/manifest' && request.method === 'GET') {
+        const manifest = await getSelfHealManifest(env);
+        return jsonRes({ ok: true, manifest });
+      }
+
+      if (path === '/api/self-heal/manifest' && request.method === 'POST') {
+        if (!isAuthorizedSelfHealRequest(request, env)) {
+          return jsonRes({ ok: false, error: 'Unauthorized' }, 401);
+        }
+        const body = await request.json().catch(() => null);
+        if (!body || typeof body !== 'object') {
+          return jsonRes({ ok: false, error: 'Invalid manifest JSON' }, 400);
+        }
+        const saved = await saveSelfHealManifest(env, body, 'github-action');
+        if (body.report) {
+          await saveHealthReport(env, 'github', body.report);
+        }
+        return jsonRes({ ok: true, manifest: saved });
+      }
+
+      if (path === '/api/self-heal/probe-and-repair' && request.method === 'POST') {
+        if (!isAuthorizedSelfHealRequest(request, env)) {
+          return jsonRes({ ok: false, error: 'Unauthorized' }, 401);
+        }
+        const result = await probeAndRepairManifest(env, 'manual');
+        return jsonRes({ ok: true, ...result });
+      }
+
+      if (path === '/api/self-heal/telemetry' && request.method === 'POST') {
+        const body = await request.json().catch(() => ({}));
+        const brokenUrl = String(body?.url || '').trim().slice(0, 500);
+        const category = String(body?.category || 'sports').trim().slice(0, 64);
+        if (brokenUrl) {
+          await recordClientBrokenTelemetry(env, brokenUrl, category);
+        }
+        return jsonRes({ ok: true });
+      }
+
+      if (path === '/api/self-heal/status' && request.method === 'GET') {
+        const [manifest, latestReport] = await Promise.all([
+          getSelfHealManifest(env),
+          getLatestHealthReport(env),
+        ]);
+        return jsonRes({
+          ok: true,
+          updatedAt: manifest.updatedAt,
+          version: manifest.version,
+          healthyStreams: Object.keys(manifest.hlsNodes || {}).length + (manifest.extraHlsChannels?.length || 0),
+          quarantinedCount: (manifest.quarantinedUrls || []).length,
+          strmfreeMirrors: manifest.strmfreeMirrors,
+          latestReport,
+        });
+      }
+
       return jsonRes({ ok: false, error: 'Not found' }, 404);
     } catch (err) {
       return jsonRes({ ok: false, error: String(err?.message || err) }, 500);
     }
   },
+
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(probeAndRepairManifest(env, 'cron'));
+  },
 };
+
+// ─────────────────────── SELF-HEAL & OTA CONFIG HELPERS ───────────────────────
+const DEFAULT_SELF_HEAL_MANIFEST = {
+  version: 1,
+  updatedAt: 0,
+  updatedBy: 'default',
+  strmfreeMirrors: [
+    'https://strmfree.st',
+    'https://strmfree.pk',
+    'https://streamfree.top',
+  ],
+  rezkaMirrors: [
+    'api.kinogram.best',
+    'api.namy.ws',
+    'api.embess.ws',
+    'api.delivembd.ws',
+  ],
+  hlsNodes: {
+    nbcSportsNow: 'https://d4whmvwm0rdvi.cloudfront.net/10007/99993008/hls/master.m3u8?ads.xumo_channelId=99993008',
+    beinXtra: 'https://bein-xtra-bein.amagi.tv/playlist.m3u8',
+    beinXtraEs: 'https://dc1644a9jazgj.cloudfront.net/beIN_Sports_Xtra_Espanol.m3u8',
+    cbsGolazo: 'https://dai.google.com/linear/hls/event/7f3Wv6f7QEKfQna22jHqLQ/master.m3u8',
+    cbsSportsHq: 'https://jmp2.uk/plu-5e9f2c05172a0f0007db4786.m3u8',
+    daznCombat: 'https://jmp2.uk/plu-64d626ac9b414d000820e2fc.m3u8',
+    daznFootball: 'https://jmp2.uk/plu-64afe50c5dc16600087f3227.m3u8',
+    fifaPlusUs: 'https://d2w9q46ikgrcwx.cloudfront.net/v1/master/3722c60a815c199d9c0ef36c5b73da68a62b09d1/cc-of5cbk3sav3w5/v1/sysdata_s_p_a_fifa_7/samsungheadend_us/latest/main/hls/playlist.m3u8',
+    fifaPlusGlobal: 'https://d63fabad.wurl.com/master/f36d25e7e52f1ba8d7e56eb859c636563214f541/UmFrdXRlblRWLWVzX0ZJRkFQbHVzU3BhbmlzaF9ITFM/playlist.m3u8',
+    traceSportStars: 'https://trace-sportstars-samsungnz.amagi.tv/playlist.m3u8',
+    gloryKickboxing: 'https://6f972d29.wurl.com/master/f36d25e7e52f1ba8d7e56eb859c636563214f541/UmFrdXRlblRWLWV1X0dsb3J5S2lja2JveGluZ19ITFM/playlist.m3u8',
+    persianaFight: 'https://fighthls.persiana.live/hls/stream.m3u8',
+    aciMotorsport: 'https://webstream.multistream.it/memfs/e2cb3629-c1a2-495b-b43a-9eb386f04ed8.m3u8',
+    redBullMaster: 'https://rbmn-live.akamaized.net/hls/live/590964/BoRB-AT/master.m3u8',
+    redBullRakuten: 'https://3ea22335.wurl.com/master/f36d25e7e52f1ba8d7e56eb859c636563214f541/UmFrdXRlblRWLWdiX1JlZEJ1bGxUVl9ITFM/playlist.m3u8',
+    fastFunBox: 'https://dash3.antik.sk/live/test_fast_and_funbox_medium_atk/playlist.m3u8',
+    espnOcho: 'https://d3b6q2ou5kp8ke.cloudfront.net/ESPNTheOcho.m3u8',
+    eurosport1: 'https://r.eu.cdn-redge.media/livehls/oeu/mt/live/eurosport_1/live.livx/playlist.m3u8',
+    eurosport2: 'https://r.eu.cdn-redge.media/livehls/oeu/mt/live/eurosport_2/live.livx/playlist.m3u8',
+  },
+  extraHlsChannels: [],
+  quarantinedUrls: [],
+  healthSummary: {
+    totalChecked: 0,
+    healthyCount: 0,
+    repairedCount: 0,
+    lastProbeIso: '',
+  },
+};
+
+function isAuthorizedSelfHealRequest(request, env) {
+  const secret = env.SELF_HEAL_TOKEN || env.ADMIN_SECRET || env.TELEGRAM_BOT_TOKEN || '';
+  if (!secret) return false;
+  const auth = request.headers.get('authorization') || '';
+  const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  const headerToken = request.headers.get('x-self-heal-token') || '';
+  return bearer === secret || headerToken === secret;
+}
+
+async function ensureSelfHealTables(env) {
+  await env.DB.prepare(
+    'CREATE TABLE IF NOT EXISTS remote_config (config_key TEXT PRIMARY KEY, config_json TEXT NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT)'
+  ).run();
+  await env.DB.prepare(
+    'CREATE TABLE IF NOT EXISTS health_reports (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, total_checked INTEGER NOT NULL DEFAULT 0, healthy_count INTEGER NOT NULL DEFAULT 0, repaired_count INTEGER NOT NULL DEFAULT 0, details_json TEXT, created_at INTEGER NOT NULL)'
+  ).run();
+}
+
+async function getSelfHealManifest(env) {
+  try {
+    await ensureSelfHealTables(env);
+    const row = await env.DB.prepare('SELECT config_json, updated_at, updated_by FROM remote_config WHERE config_key = ?')
+      .bind('self_heal_manifest')
+      .first();
+    if (row?.config_json) {
+      const parsed = JSON.parse(row.config_json);
+      return {
+        ...DEFAULT_SELF_HEAL_MANIFEST,
+        ...parsed,
+        hlsNodes: { ...DEFAULT_SELF_HEAL_MANIFEST.hlsNodes, ...(parsed.hlsNodes || {}) },
+        updatedAt: row.updated_at || parsed.updatedAt || 0,
+        updatedBy: row.updated_by || parsed.updatedBy || 'd1',
+      };
+    }
+  } catch {}
+  return DEFAULT_SELF_HEAL_MANIFEST;
+}
+
+async function saveSelfHealManifest(env, manifestPatch, updatedBy = 'system') {
+  await ensureSelfHealTables(env);
+  const current = await getSelfHealManifest(env);
+  const now = Date.now();
+  const next = {
+    ...current,
+    ...manifestPatch,
+    version: (Number(current.version) || 1) + 1,
+    updatedAt: now,
+    updatedBy,
+    hlsNodes: {
+      ...current.hlsNodes,
+      ...(manifestPatch.hlsNodes || {}),
+    },
+  };
+  await env.DB.prepare(
+    'INSERT OR REPLACE INTO remote_config (config_key, config_json, updated_at, updated_by) VALUES (?, ?, ?, ?)'
+  )
+    .bind('self_heal_manifest', JSON.stringify(next), now, updatedBy)
+    .run();
+  return next;
+}
+
+async function saveHealthReport(env, source, report) {
+  await ensureSelfHealTables(env);
+  await env.DB.prepare(
+    'INSERT INTO health_reports (source, total_checked, healthy_count, repaired_count, details_json, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+  )
+    .bind(
+      source,
+      Number(report.totalChecked || 0),
+      Number(report.healthyCount || 0),
+      Number(report.repairedCount || 0),
+      JSON.stringify(report.details || {}),
+      Date.now()
+    )
+    .run();
+}
+
+async function getLatestHealthReport(env) {
+  try {
+    await ensureSelfHealTables(env);
+    const row = await env.DB.prepare(
+      'SELECT source, total_checked, healthy_count, repaired_count, details_json, created_at FROM health_reports ORDER BY id DESC LIMIT 1'
+    ).first();
+    if (!row) return null;
+    return {
+      source: row.source,
+      totalChecked: row.total_checked,
+      healthyCount: row.healthy_count,
+      repairedCount: row.repaired_count,
+      details: row.details_json ? JSON.parse(row.details_json) : {},
+      createdAt: row.created_at,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function recordClientBrokenTelemetry(env, brokenUrl, category) {
+  try {
+    await saveHealthReport(env, 'client', {
+      totalChecked: 1,
+      healthyCount: 0,
+      repairedCount: 0,
+      details: { brokenUrl, category },
+    });
+  } catch {}
+}
+
+async function probeHlsUrlEdge(url) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 4500);
+  try {
+    const res = await fetch(url, {
+      signal: ctrl.signal,
+      headers: { 'User-Agent': 'CinemaVault-SelfHeal-Probe/3.8.8' },
+    });
+    if (!res.ok) return false;
+    const text = await res.text();
+    return text.includes('#EXTM3U');
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function probeAndRepairManifest(env, source = 'cron') {
+  const current = await getSelfHealManifest(env);
+  const mirrors = Array.isArray(current.strmfreeMirrors) ? current.strmfreeMirrors : DEFAULT_SELF_HEAL_MANIFEST.strmfreeMirrors;
+  const healthyMirrors = [];
+  for (const m of mirrors) {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 4000);
+      const r = await fetch(`${m}/streams`, { signal: ctrl.signal });
+      clearTimeout(t);
+      if (r.ok) {
+        const j = await r.json().catch(() => null);
+        if (j && j.streams) healthyMirrors.push(m);
+      }
+    } catch {}
+  }
+
+  const hlsEntries = Object.entries(current.hlsNodes || {});
+  const quarantined = new Set();
+  let healthyHls = 0;
+  for (const [, hlsUrl] of hlsEntries) {
+    const ok = await probeHlsUrlEdge(hlsUrl);
+    if (ok) healthyHls++;
+    else quarantined.add(hlsUrl);
+  }
+
+  const totalChecked = mirrors.length + hlsEntries.length;
+  const healthyCount = healthyMirrors.length + healthyHls;
+  const repairedCount = quarantined.size;
+
+  const updated = await saveSelfHealManifest(
+    env,
+    {
+      strmfreeMirrors: healthyMirrors.length > 0 ? healthyMirrors : mirrors,
+      quarantinedUrls: Array.from(quarantined),
+      healthSummary: {
+        totalChecked,
+        healthyCount,
+        repairedCount,
+        lastProbeIso: new Date().toISOString(),
+      },
+    },
+    source
+  );
+
+  await saveHealthReport(env, source, {
+    totalChecked,
+    healthyCount,
+    repairedCount,
+    details: {
+      healthyMirrors,
+      quarantinedCount: quarantined.size,
+    },
+  });
+
+  return { manifest: updated, totalChecked, healthyCount, repairedCount };
+}

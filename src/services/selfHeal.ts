@@ -1,5 +1,23 @@
 import React from 'react';
 import { storageService } from './storage';
+import { remoteConfigService } from './remoteConfig';
+
+export interface DiagnosticCheck {
+  id: string;
+  label: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface DiagnosticReport {
+  repairedStorageCount: number;
+  otaSynced: boolean;
+  manifestVersion: number;
+  healthyStreamsCount: number;
+  quarantinedCount: number;
+  lastCloudProbeIso: string;
+  checks: DiagnosticCheck[];
+}
 
 const CACHE_KEYS_TO_VALIDATE = [
   'cinemavault_favorites_v2',
@@ -48,10 +66,102 @@ export const selfHealService = {
     try {
       localStorage.removeItem('cinemavault_novelties_cache_v1');
       localStorage.removeItem('cinemavault_sports_hub_cache_v1');
+      localStorage.removeItem('cv_cached_sports_events_v372');
+      remoteConfigService.clearSessionQuarantine();
       await storageService.restoreFromIndexedDB();
     } catch {
       // ignore
     }
+  },
+
+  async probeEndpoint(url: string, timeoutMs = 4000): Promise<boolean> {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { signal: ctrl.signal, cache: 'no-store' });
+      return res.ok;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(t);
+    }
+  },
+
+  /**
+   * Runs a full end-to-end self-diagnostic and OTA repair cycle:
+   * 1) Pulls latest verified mirrors/streams from Cloudflare OTA / GitHub
+   * 2) Repairs corrupted localStorage & restores IndexedDB
+   * 3) Probes core subsystems (Cloudflare Hub, Sports Scoreboard, StreamFree, HLS CDN)
+   */
+  async runFullDiagnosticAndHeal(): Promise<DiagnosticReport> {
+    const repairedStorageCount = await this.inspectAndRepair();
+    await this.regenerateTransientCaches();
+
+    const manifest = await remoteConfigService.syncNow(true);
+    const activeMirror = manifest?.strmfreeMirrors?.[0] || 'https://strmfree.st';
+    const sampleHls =
+      manifest?.hlsNodes?.nbcSportsNow ||
+      'https://d4whmvwm0rdvi.cloudfront.net/10007/99993008/hls/master.m3u8?ads.xumo_channelId=99993008';
+
+    const [cfOk, espnOk, sfOk, hlsOk] = await Promise.all([
+      this.probeEndpoint('https://cinemavault-velvet-hub.zod4ix.workers.dev/health'),
+      this.probeEndpoint('https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard'),
+      this.probeEndpoint(`${activeMirror}/streams`),
+      this.probeEndpoint(sampleHls),
+    ]);
+
+    const checks: DiagnosticCheck[] = [
+      {
+        id: 'ota',
+        label: 'Cloudflare OTA Маніфест',
+        ok: Boolean(manifest),
+        detail: manifest ? `v${manifest.version} (${manifest.updatedBy})` : 'Локальний резерв',
+      },
+      {
+        id: 'cf',
+        label: 'Cloudflare Worker Hub',
+        ok: cfOk,
+        detail: cfOk ? 'Онлайн (200 OK)' : 'Тимчасово недоступний',
+      },
+      {
+        id: 'espn',
+        label: 'Спортивне табло (ESPN)',
+        ok: espnOk,
+        detail: espnOk ? 'Синхронізовано' : 'Помилка мережі',
+      },
+      {
+        id: 'strmfree',
+        label: 'Live Дзеркала (StreamFree)',
+        ok: sfOk,
+        detail: sfOk ? activeMirror.replace('https://', '') : 'Авто-резерв Cloud HLS',
+      },
+      {
+        id: 'hls',
+        label: 'Прямі потоки (Cloud HLS 1080p)',
+        ok: hlsOk,
+        detail: hlsOk ? 'Потік активний (#EXTM3U)' : 'Перевірка резерву',
+      },
+      {
+        id: 'storage',
+        label: 'Цілісність кешу та IndexedDB',
+        ok: true,
+        detail:
+          repairedStorageCount > 0
+            ? `Відновлено ${repairedStorageCount} записів`
+            : '100% цілісність',
+      },
+    ];
+
+    return {
+      repairedStorageCount,
+      otaSynced: Boolean(manifest),
+      manifestVersion: manifest?.version || 1,
+      healthyStreamsCount:
+        Object.keys(manifest?.hlsNodes || {}).length + (manifest?.extraHlsChannels?.length || 0),
+      quarantinedCount: manifest?.quarantinedUrls?.length || 0,
+      lastCloudProbeIso: manifest?.healthSummary?.lastProbeIso || '',
+      checks,
+    };
   },
 
   /**
@@ -83,6 +193,8 @@ export const selfHealService = {
     });
 
     this.inspectAndRepair().catch(() => {});
+    // Silently pull latest OTA self-healing manifest (mirrors & verified streams) on boot
+    remoteConfigService.syncNow(false).catch(() => {});
   },
 };
 

@@ -18,3 +18,7 @@ PLAN_1Y_PRICE_USD = "50"
 binding = "DB"
 database_name = "cinemavault-vip"
 database_id = "61666687-94a2-4607-be28-02005b3244cb"
+
+# Daily Autonomous Self-Heal & Stream Probe Cron (06:00 UTC / 09:00 Kyiv)
+[triggers]
+crons = ["0 6 * * *"]

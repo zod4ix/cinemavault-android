@@ -12,6 +12,7 @@ import {
   getActiveStrmFreeBase,
   rewriteStrmFreeUrlToActiveMirror,
 } from './streamExtractor';
+import { remoteConfigService } from './remoteConfig';
 
 // ============================================================================
 // VERIFIED 100% WORKING CLOUD CDN HTTPS HLS (.m3u8) STREAMS (200 OK #EXTM3U)
@@ -1314,70 +1315,94 @@ const ESPN_LEAGUES: Array<{
   },
 ];
 
+type HlsNodeKey = keyof typeof FREE_HLS_NODES;
+
+function getHlsUrl(key: HlsNodeKey): string {
+  return remoteConfigService.getHlsNodeUrl(key, FREE_HLS_NODES[key]);
+}
+
+const HLS_URL_TO_KEY = new Map<string, HlsNodeKey>(
+  (Object.entries(FREE_HLS_NODES) as Array<[HlsNodeKey, string]>).map(([k, v]) => [v, k])
+);
+
+function resolveDynamicStreamUrl(url: string): string {
+  const key = HLS_URL_TO_KEY.get(url);
+  return key ? getHlsUrl(key) : url;
+}
+
 function getDirectHlsForSport(sport: SportCategory): Array<{ name: string; url: string }> {
   const base = (() => {
     switch (sport) {
       case 'nba':
         return [
-          { name: 'NBC Sports NOW 1080p (Cloud HLS)', url: FREE_HLS_NODES.nbcSportsNow },
-          { name: 'Trace Sport Stars HD (Cloud HLS)', url: FREE_HLS_NODES.traceSportStars },
-          { name: 'CBS Sports HQ Live (Cloud HLS)', url: FREE_HLS_NODES.cbsSportsHq },
+          { name: 'NBC Sports NOW 1080p (Cloud HLS)', url: getHlsUrl('nbcSportsNow') },
+          { name: 'Trace Sport Stars HD (Cloud HLS)', url: getHlsUrl('traceSportStars') },
+          { name: 'CBS Sports HQ Live (Cloud HLS)', url: getHlsUrl('cbsSportsHq') },
         ];
       case 'ucl':
         return [
-          { name: 'beIN SPORTS XTRA 1080p (Cloud HLS)', url: FREE_HLS_NODES.beinXtra },
-          { name: 'FIFA+ Live (Cloud HLS)', url: FREE_HLS_NODES.fifaPlusUs },
-          { name: 'CBS Sports Golazo 1080p (Cloud HLS)', url: FREE_HLS_NODES.cbsGolazo },
+          { name: 'beIN SPORTS XTRA 1080p (Cloud HLS)', url: getHlsUrl('beinXtra') },
+          { name: 'FIFA+ Live (Cloud HLS)', url: getHlsUrl('fifaPlusUs') },
+          { name: 'CBS Sports Golazo 1080p (Cloud HLS)', url: getHlsUrl('cbsGolazo') },
         ];
       case 'football':
         return [
-          { name: 'beIN SPORTS XTRA 1080p (Cloud HLS)', url: FREE_HLS_NODES.beinXtra },
-          { name: 'FIFA+ World Football (Cloud HLS)', url: FREE_HLS_NODES.fifaPlusUs },
-          { name: 'CBS Sports Golazo 1080p (Cloud HLS)', url: FREE_HLS_NODES.cbsGolazo },
+          { name: 'beIN SPORTS XTRA 1080p (Cloud HLS)', url: getHlsUrl('beinXtra') },
+          { name: 'FIFA+ World Football (Cloud HLS)', url: getHlsUrl('fifaPlusUs') },
+          { name: 'CBS Sports Golazo 1080p (Cloud HLS)', url: getHlsUrl('cbsGolazo') },
         ];
       case 'nfl':
         return [
-          { name: 'NBC Sports NOW 1080p (Cloud HLS)', url: FREE_HLS_NODES.nbcSportsNow },
-          { name: 'CBS Sports HQ (Cloud HLS)', url: FREE_HLS_NODES.cbsSportsHq },
+          { name: 'NBC Sports NOW 1080p (Cloud HLS)', url: getHlsUrl('nbcSportsNow') },
+          { name: 'CBS Sports HQ (Cloud HLS)', url: getHlsUrl('cbsSportsHq') },
         ];
       case 'boxing':
         return [
-          { name: 'Glory Kickboxing 1080p (Cloud HLS)', url: FREE_HLS_NODES.gloryKickboxing },
-          { name: 'Persiana Fight HD (Cloud HLS)', url: FREE_HLS_NODES.persianaFight },
-          { name: 'DAZN Combat Live (Cloud HLS)', url: FREE_HLS_NODES.daznCombat },
+          { name: 'Glory Kickboxing 1080p (Cloud HLS)', url: getHlsUrl('gloryKickboxing') },
+          { name: 'Persiana Fight HD (Cloud HLS)', url: getHlsUrl('persianaFight') },
+          { name: 'DAZN Combat Live (Cloud HLS)', url: getHlsUrl('daznCombat') },
         ];
       case 'f1':
         return [
-          { name: 'Red Bull Racing TV 1080p (Cloud HLS)', url: FREE_HLS_NODES.redBullMaster },
-          { name: 'ACI Motorsport 1080p (Cloud HLS)', url: FREE_HLS_NODES.aciMotorsport },
-          { name: 'Fast&FunBox HD (Cloud HLS)', url: FREE_HLS_NODES.fastFunBox },
+          { name: 'Red Bull Racing TV 1080p (Cloud HLS)', url: getHlsUrl('redBullMaster') },
+          { name: 'ACI Motorsport 1080p (Cloud HLS)', url: getHlsUrl('aciMotorsport') },
+          { name: 'Fast&FunBox HD (Cloud HLS)', url: getHlsUrl('fastFunBox') },
         ];
       case 'tennis':
         return [
-          { name: 'beIN SPORTS XTRA Court (Cloud HLS)', url: FREE_HLS_NODES.beinXtra },
-          { name: 'NBC Sports NOW 1080p (Cloud HLS)', url: FREE_HLS_NODES.nbcSportsNow },
-          { name: 'Eurosport 1 Court (Cloud HLS)', url: FREE_HLS_NODES.eurosport1 },
+          { name: 'beIN SPORTS XTRA Court (Cloud HLS)', url: getHlsUrl('beinXtra') },
+          { name: 'NBC Sports NOW 1080p (Cloud HLS)', url: getHlsUrl('nbcSportsNow') },
+          { name: 'Eurosport 1 Court (Cloud HLS)', url: getHlsUrl('eurosport1') },
         ];
       case 'nhl':
         return [
-          { name: 'NBC Sports NOW 1080p (Cloud HLS)', url: FREE_HLS_NODES.nbcSportsNow },
-          { name: 'CBS Sports HQ Ice (Cloud HLS)', url: FREE_HLS_NODES.cbsSportsHq },
+          { name: 'NBC Sports NOW 1080p (Cloud HLS)', url: getHlsUrl('nbcSportsNow') },
+          { name: 'CBS Sports HQ Ice (Cloud HLS)', url: getHlsUrl('cbsSportsHq') },
         ];
       default:
         return [
-          { name: 'beIN SPORTS XTRA 1080p (Cloud HLS)', url: FREE_HLS_NODES.beinXtra },
-          { name: 'NBC Sports NOW 1080p (Cloud HLS)', url: FREE_HLS_NODES.nbcSportsNow },
+          { name: 'beIN SPORTS XTRA 1080p (Cloud HLS)', url: getHlsUrl('beinXtra') },
+          { name: 'NBC Sports NOW 1080p (Cloud HLS)', url: getHlsUrl('nbcSportsNow') },
         ];
     }
   })();
 
+  const otaExtras = remoteConfigService
+    .getExtraHlsChannels()
+    .filter((c) => c.sport === sport || c.sport === 'all')
+    .map((c) => ({ name: c.name, url: c.url }));
+
+  const combined = [...base, ...otaExtras];
   if (dynamicHlsExtras.length > 0) {
-    const extra = dynamicHlsExtras.find(
-      (x) => !base.some((b) => b.url === x.url)
-    );
-    if (extra) return [...base, { name: extra.name, url: extra.url }];
+    for (const extra of dynamicHlsExtras) {
+      if (!combined.some((b) => b.url === extra.url)) {
+        combined.push({ name: extra.name, url: extra.url });
+      }
+    }
   }
-  return base;
+
+  const healthy = combined.filter((item) => !remoteConfigService.isUrlQuarantined(item.url));
+  return healthy.length > 0 ? healthy : combined;
 }
 
 interface StreamBuilderOptions {
@@ -1568,12 +1593,15 @@ function buildMultiStreamsForEvent(opts: StreamBuilderOptions): SportStreamNode[
     isFreeVerified: true,
   });
 
-  if (nodes.length > 0 && !nodes.some((n) => n.slot === 'A')) {
-    nodes[0].slot = 'A';
-    nodes[0].name = `Потік A • ${nodes[0].name.replace(/^Потік [A-Z]\d* • /, '')}`;
+  const filteredNodes = nodes.filter((n) => !remoteConfigService.isUrlQuarantined(n.url));
+  const finalNodes = filteredNodes.length > 0 ? filteredNodes : nodes;
+
+  if (finalNodes.length > 0 && !finalNodes.some((n) => n.slot === 'A')) {
+    finalNodes[0].slot = 'A';
+    finalNodes[0].name = `Потік A • ${finalNodes[0].name.replace(/^Потік [A-Z]\d* • /, '')}`;
   }
 
-  return nodes;
+  return finalNodes;
 }
 
 interface StreamFreeEntry {
@@ -1721,14 +1749,28 @@ async function fetchTextSafe(url: string, timeoutMs = 4500): Promise<string | nu
 
 export const sportsService = {
   getChannels(category: SportCategory = 'all'): SportChannel[] {
-    if (category === 'all') return SPORT_CHANNELS_24_7;
-    return SPORT_CHANNELS_24_7.filter(
-      (c) =>
-        c.sport === category ||
-        c.sport === 'all' ||
-        (category === 'ucl' && c.sport === 'football') ||
-        (category === 'football' && c.sport === 'ucl')
-    );
+    const list =
+      category === 'all'
+        ? SPORT_CHANNELS_24_7
+        : SPORT_CHANNELS_24_7.filter(
+            (c) =>
+              c.sport === category ||
+              c.sport === 'all' ||
+              (category === 'ucl' && c.sport === 'football') ||
+              (category === 'football' && c.sport === 'ucl')
+          );
+
+    return list.map((ch) => {
+      const resolvedStreams = ch.streams.map((s) => ({
+        ...s,
+        url: resolveDynamicStreamUrl(s.url),
+      }));
+      const healthyStreams = resolvedStreams.filter((s) => !remoteConfigService.isUrlQuarantined(s.url));
+      return {
+        ...ch,
+        streams: healthyStreams.length > 0 ? healthyStreams : resolvedStreams,
+      };
+    });
   },
 
   getScannerStats(): SportScannerStats {
@@ -1744,7 +1786,8 @@ export const sportsService = {
    * Performs multi-stage live scanning across ESPN, StreamFree, Vinegret & IPTV-org HLS.
    */
   async scanAllSourcesLive(onProgress?: (stage: string) => void): Promise<SportEvent[]> {
-    onProgress?.('Етап 1/3: Сканування прямих ефірів StreamFree 1080p, Vinegret та табло ESPN...');
+    onProgress?.('Етап 1/3: Синхронізація OTA-маніфесту Cloudflare + сканування StreamFree, Vinegret та ESPN...');
+    await remoteConfigService.syncNow(true).catch(() => null);
     const [events, extraHls] = await Promise.all([
       this.getEvents(true),
       this.harvestExtraLiveHlsStreams(),
