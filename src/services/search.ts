@@ -500,7 +500,9 @@ export async function resolveAiSuggestionsToMedia(
       return { suggestion: sug, media: enriched };
     }
 
-    const fallbackId = `ai-${norm(en) || Date.now()}-${sug.year || 2024}`;
+    const currentYear = new Date().getFullYear();
+    const fallbackYear = sug.year || currentYear;
+    const fallbackId = `ai-${norm(en) || Date.now()}-${fallbackYear}`;
     const fallbackMedia: MediaItem = {
       id: fallbackId,
       tmdbId: Math.abs(fallbackId.split('').reduce((a, c) => (a * 31 + c.charCodeAt(0)) | 0, 7)) || 999999,
@@ -509,10 +511,10 @@ export async function resolveAiSuggestionsToMedia(
       overview: [sug.reason, sug.castHighlight ? `У ролях: ${sug.castHighlight}` : '', sug.filmingFacts]
         .filter(Boolean)
         .join(' • '),
-      posterPath: createPosterFallback(loc || en, sug.year || 2024, 7.8),
-      backdropPath: createPosterFallback(loc || en, sug.year || 2024, 7.8),
-      releaseDate: `${sug.year || 2024}-01-01`,
-      year: sug.year || 2024,
+      posterPath: createPosterFallback(loc || en, fallbackYear, 7.8),
+      backdropPath: createPosterFallback(loc || en, fallbackYear, 7.8),
+      releaseDate: `${fallbackYear}-01-01`,
+      year: fallbackYear,
       rating: 7.8,
       voteCount: 1500,
       mediaType: sug.mediaType || 'movie',

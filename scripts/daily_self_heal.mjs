@@ -20,7 +20,7 @@ async function fetchWithTimeout(url, timeoutMs = 5500) {
     const res = await fetch(url, {
       signal: ctrl.signal,
       headers: {
-        'User-Agent': 'CinemaVault-Daily-SelfHeal/3.8.8',
+        'User-Agent': 'CinemaVault-Daily-SelfHeal/3.8.9',
         Referer: 'https://vinegret.net/',
       },
     });
