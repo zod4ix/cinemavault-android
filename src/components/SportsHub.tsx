@@ -116,6 +116,8 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
   } | null>(null);
 
   const [streamHuntingMsg, setStreamHuntingMsg] = useState<string | null>(null);
+  const [providerPauseWarning, setProviderPauseWarning] = useState<string | null>(null);
+  const [pausedStreamKey, setPausedStreamKey] = useState<string | null>(null);
   const [iframeLoading, setIframeLoading] = useState<boolean>(true);
   const [forceSportsWebHls, setForceSportsWebHls] = useState<boolean>(false);
   const [hlsRetryNonce, setHlsRetryNonce] = useState<number>(0);
@@ -282,19 +284,31 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
     resolveStrmFreeLiveStream(rawKey).then((resolved) => {
       if (cancelled) return;
       if (!resolved) {
-        // Stream is not live yet (sources: []): auto-jump to first verified live Cloud HLS slot!
+        // Stream is not live yet (sources: []): warn user honestly, start 30s auto-recovery poll, and jump to best backup!
+        setPausedStreamKey(rawKey);
+        setProviderPauseWarning(
+          'Провайдер трансляції тимчасово на паузі (джерело ще не подало відеопотік). Автосканер перевіряє відновлення кожні 30 сек — а поки ввімкнено резервний потік.'
+        );
         setActivePlayback((prev) => {
           if (!prev) return null;
+          const sportSrcIdx = prev.streams.findIndex((s) => s.id.startsWith('sportsrc-'));
           const hlsIdx = prev.streams.findIndex((s) => s.mode === 'hls');
-          if (hlsIdx >= 0 && hlsIdx !== prev.activeIndex) {
-            setStreamHuntingMsg('Матч ще не стартував → Активовано живий Cloud HLS 1080p');
-            setTimeout(() => setStreamHuntingMsg(null), 3200);
-            return { ...prev, activeIndex: hlsIdx };
+          const targetIdx = sportSrcIdx >= 0 ? sportSrcIdx : hlsIdx;
+          if (targetIdx >= 0 && targetIdx !== prev.activeIndex) {
+            setStreamHuntingMsg(
+              sportSrcIdx >= 0
+                ? 'Основний сервер на паузі → Активовано резерв SportSRC HD!'
+                : 'Сервер матчу на паузі → Активовано живий Cloud HLS 1080p'
+            );
+            setTimeout(() => setStreamHuntingMsg(null), 3500);
+            return { ...prev, activeIndex: targetIdx };
           }
           return prev;
         });
         return;
       }
+      setPausedStreamKey(null);
+      setProviderPauseWarning(null);
 
       if (resolved.hlsUrl) {
         // Upgrade this StreamFree slot to direct HLS (.m3u8) for instant native/ExoPlayer playback!
@@ -326,6 +340,35 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
       cancelled = true;
     };
   }, [activePlayback?.id, activeNode?.id, activeNode?.url, activeNode?.mode]);
+
+  // Auto-recovery polling every 30s when upstream StreamFree feed is paused (sources: [])
+  useEffect(() => {
+    if (!activePlayback || !pausedStreamKey) return;
+    const playbackId = activePlayback.id;
+    const interval = setInterval(async () => {
+      const recovered = await resolveStrmFreeLiveStream(pausedStreamKey).catch(() => null);
+      if (!recovered) return;
+      setPausedStreamKey(null);
+      setProviderPauseWarning(null);
+      setStreamHuntingMsg('✅ Провайдер відновив трансляцію! Перемикаємо на прямий ефір матчу...');
+      setTimeout(() => setStreamHuntingMsg(null), 4000);
+      setActivePlayback((prev) => {
+        if (!prev || prev.id !== playbackId) return prev;
+        const recoveredNode: SportStreamNode = {
+          id: `${prev.id}-recovered-live`,
+          slot: 'A',
+          name: 'Потік A • Прямий ефір відновлено (1080p)',
+          badge: recovered.hlsUrl ? 'DIRECT HLS • 1080p' : 'LIVE • 1080p',
+          quality: '1080p FHD',
+          mode: recovered.hlsUrl ? 'hls' : 'embed',
+          url: recovered.hlsUrl || recovered.embedUrl,
+          isFreeVerified: true,
+        };
+        return { ...prev, streams: [recoveredNode, ...prev.streams], activeIndex: 0 };
+      });
+    }, 30_000);
+    return () => clearInterval(interval);
+  }, [activePlayback?.id, pausedStreamKey]);
 
   // Native HLS (.m3u8) stream lifecycle: Hardware ExoPlayer on Android TV/Mobile + Fast-Startup HLS.js on Desktop/Web
   useEffect(() => {
@@ -554,6 +597,8 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
     setForceSportsWebHls(false);
     setHlsUseProxy(false);
     setIframeLoading(true);
+    setPausedStreamKey(null);
+    setProviderPauseWarning(null);
     setActivePlayback({
       id: ev.id,
       title: ev.title.toUpperCase(),
@@ -566,12 +611,27 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
       streams: ev.streams,
       activeIndex: initialIdx,
     });
+
+    if (ev.sportsrcMatchId) {
+      sportsService.resolveSportSrcStreams(ev.sportsrcMatchId).then((srcNodes) => {
+        if (srcNodes.length === 0) return;
+        setActivePlayback((prev) => {
+          if (!prev || prev.id !== ev.id) return prev;
+          const existingUrls = new Set(prev.streams.map((s) => s.url));
+          const fresh = srcNodes.filter((n) => !existingUrls.has(n.url));
+          if (fresh.length === 0) return prev;
+          return { ...prev, streams: [...prev.streams, ...fresh] };
+        });
+      });
+    }
   };
 
   const openChannelPlayer = (ch: SportChannel, initialIdx = 0) => {
     setForceSportsWebHls(false);
     setHlsUseProxy(false);
     setIframeLoading(true);
+    setPausedStreamKey(null);
+    setProviderPauseWarning(null);
     setActivePlayback({
       id: ch.id,
       title: `${ch.icon} ${ch.name}`,
@@ -755,6 +815,16 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
             <span className="hidden lg:inline-block px-2.5 py-0.5 rounded-lg bg-purple-500/15 border border-purple-500/30 text-purple-300 font-bold">
               📺 Direct HLS (.m3u8): {scannerStats.directHlsNodes}
             </span>
+            {scannerStats.sportsrcFootballActive && (
+              <span className="px-2.5 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold">
+                ⚽ SportSRC Футбол: Активний
+              </span>
+            )}
+            {scannerStats.pausedProviders && scannerStats.pausedProviders.length > 0 && (
+              <span className="px-2.5 py-0.5 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-300 font-bold">
+                ⏸️ {scannerStats.pausedProviders.join(', ')} на паузі (авто-ремонт активний)
+              </span>
+            )}
           </div>
           <span className="text-[11px] text-slate-400 font-mono">
             Оновлено о {scannerStats.lastScanTime}
@@ -1408,7 +1478,11 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
             >
               <div className="flex items-center gap-2.5 min-w-0">
                 <button
-                  onClick={() => setActivePlayback(null)}
+                  onClick={() => {
+                    setPausedStreamKey(null);
+                    setProviderPauseWarning(null);
+                    setActivePlayback(null);
+                  }}
                   tabIndex={0}
                   className="p-2 rounded-xl bg-white/10 hover:bg-red-600 text-white transition-all tv-btn-focus focus:outline-none"
                   title="Повернутися до Спорт-Хабу (ESC)"
@@ -1512,6 +1586,13 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
                 </button>
               </div>
             </div>
+
+            {providerPauseWarning && (
+              <div className="px-3.5 py-2 rounded-xl bg-amber-950/65 border border-amber-500/40 text-amber-200 text-[11px] font-semibold flex items-center gap-2">
+                <Clock className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>{providerPauseWarning}</span>
+              </div>
+            )}
 
             {/* Stream Nodes Carousel Bar (Потік A / B / C / D / E) */}
             <div

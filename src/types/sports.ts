@@ -31,6 +31,7 @@ export interface SportTeamInfo {
 export interface SportEvent {
   id: string;
   streamKey?: string;
+  sportsrcMatchId?: string;
   sport: SportCategory;
   league: string;
   leagueBadge: string;
@@ -71,4 +72,6 @@ export interface SportScannerStats {
   directHlsNodes: number;
   replayNodes: number;
   lastScanTime: string;
+  pausedProviders?: string[];
+  sportsrcFootballActive?: boolean;
 }

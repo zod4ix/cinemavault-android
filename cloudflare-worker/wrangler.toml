@@ -19,6 +19,6 @@ binding = "DB"
 database_name = "cinemavault-vip"
 database_id = "61666687-94a2-4607-be28-02005b3244cb"
 
-# Daily Autonomous Self-Heal & Stream Probe Cron (06:00 UTC / 09:00 Kyiv)
+# Autonomous Self-Heal & Stream Probe Cron (every 30 minutes)
 [triggers]
-crons = ["0 6 * * *"]
+crons = ["*/30 * * * *"]

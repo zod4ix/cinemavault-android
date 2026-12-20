@@ -1883,6 +1883,19 @@ export default {
         });
       }
 
+      // ─────────────────────── SPORTSRC FOOTBALL CACHED PROXY (120s D1 CACHE) ───────────────────────
+      if (path === '/api/sports/football' && request.method === 'GET') {
+        const data = await getCachedSportSrcFootball(env);
+        return jsonRes(data);
+      }
+
+      if (path === '/api/sports/football/streams' && request.method === 'GET') {
+        const id = (url.searchParams.get('id') || '').trim();
+        if (!id) return jsonRes({ ok: false, error: 'Missing id' }, 400);
+        const data = await getCachedSportSrcMatchStreams(env, id);
+        return jsonRes(data);
+      }
+
       return jsonRes({ ok: false, error: 'Not found' }, 404);
     } catch (err) {
       return jsonRes({ ok: false, error: String(err?.message || err) }, 500);
@@ -2123,4 +2136,120 @@ async function probeAndRepairManifest(env, source = 'cron') {
   });
 
   return { manifest: updated, totalChecked, healthyCount, repairedCount };
+}
+
+// ─────────────────────── SPORTSRC FOOTBALL CACHED PROXY ───────────────────────
+const SPORTSRC_DEFAULT_KEY = '22411aeb3d7519b7395691458dff7d9f';
+const SPORTSRC_LIST_TTL_MS = 120 * 1000;
+const SPORTSRC_DETAIL_TTL_MS = 180 * 1000;
+
+async function getSportSrcApiKey(env) {
+  return env.SPORTSRC_API_KEY || (await getBotConfig(env, 'sportsrc_api_key', '')) || SPORTSRC_DEFAULT_KEY;
+}
+
+async function getCachedSportSrcFootball(env) {
+  await ensureSelfHealTables(env);
+  const now = Date.now();
+  try {
+    const row = await env.DB.prepare('SELECT config_json, updated_at FROM remote_config WHERE config_key = ?')
+      .bind('sportsrc_football_cache')
+      .first();
+    if (row?.config_json && row.updated_at && now - row.updated_at < SPORTSRC_LIST_TTL_MS) {
+      return JSON.parse(row.config_json);
+    }
+  } catch {}
+
+  const apiKey = await getSportSrcApiKey(env);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 5500);
+  try {
+    const res = await fetch('https://api.sportsrc.org/v2/?type=matches&sport=football', {
+      signal: ctrl.signal,
+      headers: { 'X-API-KEY': apiKey, 'User-Agent': 'CinemaVault-SportSRC-Proxy/3.8.8' },
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok || !json?.success || !Array.isArray(json.data)) {
+      return { ok: false, error: json?.message || `HTTP ${res.status}`, matches: [] };
+    }
+
+    const matches = [];
+    for (const group of json.data) {
+      if (group?.league?.locked) continue;
+      const leagueName = group?.league?.name || 'Football';
+      const country = group?.league?.country || '';
+      for (const m of group?.matches || []) {
+        if (!m?.id || !m?.has_stream) continue;
+        matches.push({
+          id: m.id,
+          title: m.title || '',
+          timestamp: Number(m.timestamp) || 0,
+          status: m.status || 'notstarted',
+          statusDetail: m.status_detail || '',
+          league: country ? `${leagueName} (${country})` : leagueName,
+          leagueLogo: group?.league?.logo || '',
+          homeName: m.teams?.home?.name || '',
+          awayName: m.teams?.away?.name || '',
+          homeLogo: m.teams?.home?.badge || '',
+          awayLogo: m.teams?.away?.badge || '',
+          homeScore: m.score?.current?.home,
+          awayScore: m.score?.current?.away,
+        });
+      }
+    }
+
+    const payload = { ok: true, cachedAt: now, count: matches.length, matches };
+    await env.DB.prepare('INSERT OR REPLACE INTO remote_config (config_key, config_json, updated_at, updated_by) VALUES (?, ?, ?, ?)')
+      .bind('sportsrc_football_cache', JSON.stringify(payload), now, 'sportsrc-proxy')
+      .run();
+    return payload;
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err), matches: [] };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function getCachedSportSrcMatchStreams(env, matchId) {
+  await ensureSelfHealTables(env);
+  const now = Date.now();
+  const cacheKey = `sportsrc_detail_${matchId.slice(0, 80)}`;
+  try {
+    const row = await env.DB.prepare('SELECT config_json, updated_at FROM remote_config WHERE config_key = ?')
+      .bind(cacheKey)
+      .first();
+    if (row?.config_json && row.updated_at && now - row.updated_at < SPORTSRC_DETAIL_TTL_MS) {
+      return JSON.parse(row.config_json);
+    }
+  } catch {}
+
+  const apiKey = await getSportSrcApiKey(env);
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 5000);
+  try {
+    const res = await fetch(`https://api.sportsrc.org/v2/?type=detail&id=${encodeURIComponent(matchId)}`, {
+      signal: ctrl.signal,
+      headers: { 'X-API-KEY': apiKey, 'User-Agent': 'CinemaVault-SportSRC-Proxy/3.8.8' },
+    });
+    const json = await res.json().catch(() => null);
+    const rawSources = Array.isArray(json?.data?.sources) ? json.data.sources : [];
+    const sources = rawSources
+      .filter((s) => s && typeof s.embedUrl === 'string' && s.embedUrl.startsWith('http'))
+      .map((s) => ({
+        id: String(s.id || s.streamNo || Math.random()),
+        source: String(s.source || 'HD'),
+        embedUrl: s.embedUrl,
+        hd: Boolean(s.hd),
+        language: String(s.language || 'Unknown'),
+      }));
+
+    const payload = { ok: sources.length > 0, cachedAt: now, sources };
+    await env.DB.prepare('INSERT OR REPLACE INTO remote_config (config_key, config_json, updated_at, updated_by) VALUES (?, ?, ?, ?)')
+      .bind(cacheKey, JSON.stringify(payload), now, 'sportsrc-proxy')
+      .run();
+    return payload;
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err), sources: [] };
+  } finally {
+    clearTimeout(timer);
+  }
 }

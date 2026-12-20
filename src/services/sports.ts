@@ -1782,6 +1782,35 @@ export const sportsService = {
   },
 
   /**
+   * Resolves verified HD football streams from Cloudflare Worker SportSRC cached proxy.
+   */
+  async resolveSportSrcStreams(matchId: string): Promise<SportStreamNode[]> {
+    if (!matchId) return [];
+    try {
+      const res = await httpGetJson(
+        `https://cinemavault-velvet-hub.zod4ix.workers.dev/api/sports/football/streams?id=${encodeURIComponent(matchId)}`,
+        4500
+      );
+      const sources: any[] = Array.isArray(res?.sources) ? res.sources : [];
+      return sources
+        .filter((s) => s && typeof s.embedUrl === 'string' && s.embedUrl.startsWith('http'))
+        .slice(0, 4)
+        .map((s, idx) => ({
+          id: `sportsrc-${matchId}-${idx}`,
+          slot: (idx === 0 ? 'A' : idx === 1 ? 'B' : 'C') as 'A' | 'B' | 'C',
+          name: `Потік ${idx === 0 ? 'A' : idx === 1 ? 'B' : 'C'} • SportSRC HD (${s.source || 'Live'})`,
+          badge: `SPORTSRC • ${s.hd ? '1080p HD' : 'HD'}`,
+          quality: (s.hd ? '1080p HD' : '720p HD') as SportStreamNode['quality'],
+          mode: 'embed' as const,
+          url: s.embedUrl,
+          isFreeVerified: true,
+        }));
+    } catch {
+      return [];
+    }
+  },
+
+  /**
    * Dedicated Full Live Scanner invoked by the "Сканувати потоки" button.
    * Performs multi-stage live scanning across ESPN, StreamFree, Vinegret & IPTV-org HLS.
    */
@@ -1848,6 +1877,12 @@ export const sportsService = {
             recordProviderResult('vinegret-replays', Boolean(res));
             return res;
           }),
+      isCircuitOpen('sportsrc-football', forceRefresh)
+        ? Promise.resolve(null)
+        : httpGetJson('https://cinemavault-velvet-hub.zod4ix.workers.dev/api/sports/football', 4200).then((res) => {
+            recordProviderResult('sportsrc-football', Boolean(res?.ok));
+            return res;
+          }),
       ...ESPN_LEAGUES.map((cfg) =>
         isCircuitOpen(`espn:${cfg.path}`, forceRefresh)
           ? Promise.resolve(null)
@@ -1865,7 +1900,8 @@ export const sportsService = {
     const sfData = results[0].status === 'fulfilled' ? results[0].value : null;
     const vngLive = results[1].status === 'fulfilled' ? results[1].value : null;
     const vngReplays = results[2].status === 'fulfilled' ? results[2].value : null;
-    const espnResponses = results.slice(3).map((r) => (r.status === 'fulfilled' ? r.value : null));
+    const sportSrcFootball = results[3].status === 'fulfilled' ? results[3].value : null;
+    const espnResponses = results.slice(4).map((r) => (r.status === 'fulfilled' ? r.value : null));
 
     const nbaReplaysList: Array<{ title: string; url: string }> = [];
     const nbaHighlightIds: string[] = [];
@@ -2277,6 +2313,72 @@ export const sportsService = {
       }
     });
 
+    // 2.5 Merge unlocked SportSRC Football matches (Free Tier cached via Cloudflare Worker)
+    const sportSrcMatches: any[] = Array.isArray(sportSrcFootball?.matches) ? sportSrcFootball.matches : [];
+    for (const sm of sportSrcMatches) {
+      const hNorm = normTeam(sm.homeName || '');
+      const aNorm = normTeam(sm.awayName || '');
+      const matched = discoveredEvents.find((ev) => {
+        if (ev.sport !== 'football' && ev.sport !== 'ucl') return false;
+        const t = normTeam(ev.title);
+        return (hNorm && t.includes(hNorm)) || (aNorm && t.includes(aNorm));
+      });
+      if (matched) {
+        matched.sportsrcMatchId = sm.id;
+      } else if (sm.title) {
+        const smTs = Number(sm.timestamp) || now;
+        const smStatus: 'live' | 'upcoming' | 'finished' =
+          sm.status === 'inprogress' ? 'live' : sm.status === 'finished' ? 'finished' : 'upcoming';
+        if (smStatus === 'finished' && now - smTs > FINISHED_RETENTION_MS) continue;
+        const dObj = new Date(smTs);
+        const startTime = dObj.toLocaleTimeString('uk-UA', { hour: '2-digit', minute: '2-digit' });
+        const dateStr = dObj.toLocaleDateString('uk-UA', { day: '2-digit', month: '2-digit' });
+        const sportCat: SportCategory = /champions league|ucl/i.test(sm.league || '') ? 'ucl' : 'football';
+        discoveredEvents.push({
+          id: `sportsrc-${sm.id}`,
+          sportsrcMatchId: sm.id,
+          sport: sportCat,
+          league: sm.league || 'Top Football',
+          leagueBadge: sportCat === 'ucl' ? '🏆 UCL' : '⚽ FOOTBALL',
+          title: formatMatchPairUpper(sm.awayName, sm.homeName, sm.title),
+          subtitle: `${sm.league || 'Football'} • Резерв SportSRC HD`,
+          homeTeam: sm.homeName
+            ? {
+                name: formatTeamUpper(sm.homeName),
+                shortName: sm.homeName.slice(0, 3).toUpperCase(),
+                logo: resolveTeamLogo(sm.homeName, sm.homeLogo, sportCat),
+                score: sm.homeScore,
+              }
+            : undefined,
+          awayTeam: sm.awayName
+            ? {
+                name: formatTeamUpper(sm.awayName),
+                shortName: sm.awayName.slice(0, 3).toUpperCase(),
+                logo: resolveTeamLogo(sm.awayName, sm.awayLogo, sportCat),
+                score: sm.awayScore,
+              }
+            : undefined,
+          status: smStatus,
+          statusText:
+            smStatus === 'live'
+              ? `🔴 LIVE • ${sm.statusDetail || 'У прямому ефірі'}`
+              : smStatus === 'finished'
+                ? `🏁 ЗАВЕРШЕНО • ${dateStr}`
+                : `📅 АНОНС • ${dateStr} о ${startTime}`,
+          startTime,
+          timestamp: smTs,
+          finishedAt: smStatus === 'finished' ? smTs + getExpectedMatchDurationMs(sportCat) : undefined,
+          poster: SPORT_POSTERS[sportCat],
+          isHot: smStatus === 'live',
+          streams: buildMultiStreamsForEvent({
+            id: `sportsrc-${sm.id}`,
+            sport: sportCat,
+            status: smStatus,
+          }),
+        });
+      }
+    }
+
     // Final prune & deduplication by normalized pair title + date day
     const pruned = sanitizeAndPruneEvents(discoveredEvents, now);
     const dedupedMap = new Map<string, SportEvent>();
@@ -2315,6 +2417,11 @@ export const sportsService = {
     const finishedCount = finalEvents.filter((e) => e.status === 'finished').length;
     const totalStreamsCount = finalEvents.reduce((acc, ev) => acc + ev.streams.length, 0);
 
+    const pausedProviders: string[] = [];
+    if (!sfData || sfMatches.length === 0) {
+      pausedProviders.push('StreamFree');
+    }
+
     lastScannerStats = {
       totalFreeStreams: totalStreamsCount + SPORT_CHANNELS_24_7.length * 4 + dynamicHlsExtras.length,
       liveMatchesCount: liveCount,
@@ -2328,6 +2435,8 @@ export const sportsService = {
         minute: '2-digit',
         second: '2-digit',
       }),
+      pausedProviders,
+      sportsrcFootballActive: sportSrcMatches.length > 0,
     };
 
     // Stale-While-Revalidate protection: never wipe a valid cached match list with an empty API failure result
