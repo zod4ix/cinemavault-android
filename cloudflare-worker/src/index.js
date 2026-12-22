@@ -668,6 +668,45 @@ async function handleMonobankWebhook(request, env) {
   return jsonRes({ ok: true });
 }
 
+async function handleCryptoPayWebhook(request, env) {
+  let update = {};
+  try {
+    update = await request.json();
+  } catch {
+    return jsonRes({ ok: true });
+  }
+  if (update?.update_type !== 'invoice_paid' || !update?.payload?.invoice_id) {
+    return jsonRes({ ok: true });
+  }
+
+  const cryptoTok = (await getBotConfig(env, 'crypto_pay_token', '')) || env.CRYPTO_PAY_TOKEN || '';
+  if (!cryptoTok) return jsonRes({ ok: true });
+
+  const invId = String(update.payload.invoice_id);
+  try {
+    // Verify invoice status directly with Crypto Pay API so webhook cannot be spoofed
+    const cRes = await fetch(
+      `https://pay.crypt.bot/api/getInvoices?invoice_ids=${encodeURIComponent(invId)}`,
+      { headers: { 'Crypto-Pay-API-Token': cryptoTok } }
+    );
+    const cJson = await cRes.json().catch(() => null);
+    const inv = Array.isArray(cJson?.result?.items) ? cJson.result.items[0] : null;
+    if (inv?.status === 'paid') {
+      let meta = {};
+      try {
+        meta = JSON.parse(inv.payload || '{}');
+      } catch {}
+      const reqId = String(meta.reqId || '');
+      if (reqId) {
+        const planId = meta.planId === '1y' ? '1y' : '2m';
+        const paidAmt = `${inv.paid_amount || inv.amount} ${inv.paid_asset || inv.fiat || 'USD'}`;
+        await approveAndReportAutoDeal(env, reqId, planId, 'Telegram Crypto Pay', paidAmt);
+      }
+    }
+  } catch {}
+  return jsonRes({ ok: true });
+}
+
 async function handleTelegramPaymentWebhook(request, env, originUrl = '') {
   let update = {};
   try {
@@ -1682,6 +1721,10 @@ export default {
 
       if (path === '/api/vip/mono-webhook' && request.method === 'POST') {
         return handleMonobankWebhook(request, env);
+      }
+
+      if (path === '/api/vip/crypto-webhook' && request.method === 'POST') {
+        return handleCryptoPayWebhook(request, env);
       }
 
       if (path === '/api/vip/tg-payment-webhook' && request.method === 'POST') {
