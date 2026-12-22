@@ -396,7 +396,8 @@ export const VelvetPaywallModal: React.FC<VelvetPaywallModalProps> = ({
                     <span>2. Миттєва авто-оплата ({planPriceLabel}):</span>
                   </p>
                   <span className="text-[11px] text-emerald-300 font-bold">
-                    Visa • Mastercard • Apple / Google Pay • Telegram Wallet
+                    Visa • Mastercard • Apple / Google Pay • Telegram Stars
+                    {config.hasCryptoWalletPay ? ' • Crypto (USDT / TON)' : ''}
                   </span>
                 </div>
 
@@ -426,9 +427,20 @@ export const VelvetPaywallModal: React.FC<VelvetPaywallModalProps> = ({
                     <div className="flex flex-col sm:flex-row items-center gap-4">
                       <div className="flex-1 w-full space-y-2.5">
                         <p className="text-xs text-slate-200 leading-relaxed">
-                          Завершіть оплату у вікні Telegram (можна оплатити карткою{' '}
-                          <strong>Visa / Mastercard / Apple Pay / Google Pay</strong> або балансом
-                          Stars). Одразу після оплати ключ з’явиться тут автоматично!
+                          {pendingCheckout.mode === 'crypto_invoice' ? (
+                            <>
+                              Завершіть переказ у вікні <strong>@CryptoBot</strong> (підтримуються{' '}
+                              <strong>USDT, TON, USDC, BTC, ETH</strong>). Одразу після підтвердження
+                              транзакції ключ з’явиться тут автоматично!
+                            </>
+                          ) : (
+                            <>
+                              Завершіть оплату у вікні Telegram (можна оплатити наявним балансом{' '}
+                              <strong>Telegram Stars</strong> або докупити зірочки карткою{' '}
+                              <strong>Visa / Mastercard / Apple Pay / Google Pay</strong>). Одразу після
+                              оплати ключ з’явиться тут автоматично!
+                            </>
+                          )}
                         </p>
 
                         <div className="flex flex-col sm:flex-row gap-2">
@@ -439,7 +451,11 @@ export const VelvetPaywallModal: React.FC<VelvetPaywallModalProps> = ({
                             className="flex-1 py-3 px-4 rounded-xl bg-gradient-to-r from-amber-400 via-yellow-400 to-amber-500 hover:brightness-110 text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 tv-btn-focus focus:outline-none"
                           >
                             <ExternalLink className="w-4 h-4" />
-                            <span>Відкрити оплату в Telegram</span>
+                            <span>
+                              {pendingCheckout.mode === 'crypto_invoice'
+                                ? 'Відкрити @CryptoBot'
+                                : 'Відкрити оплату в Telegram'}
+                            </span>
                           </button>
 
                           <button
@@ -473,10 +489,11 @@ export const VelvetPaywallModal: React.FC<VelvetPaywallModalProps> = ({
                 ) : (
                   <div className="space-y-3">
                     <p className="text-xs text-slate-300 leading-relaxed">
-                      Оплата проходить напряму через захищене платіжне вікно <strong>Telegram</strong>{' '}
-                      (підтримуються будь-які банківські картки <strong>Visa / Mastercard</strong>,{' '}
-                      <strong>Apple Pay</strong>, <strong>Google Pay</strong> та Telegram Stars). Після
-                      підтвердження платежу ключ і доступ видаються <strong>миттєво на автоматі</strong>.
+                      Оплата проходить через захищене платіжне вікно <strong>Telegram Stars</strong>{' '}
+                      (можна оплатити балансом зірочок або будь-якою карткою{' '}
+                      <strong>Visa / Mastercard</strong>, <strong>Apple Pay</strong>,{' '}
+                      <strong>Google Pay</strong> через покупку зірок у Telegram). Після підтвердження
+                      платежу ключ і доступ видаються <strong>миттєво на автоматі</strong>.
                     </p>
 
                     <input
@@ -492,7 +509,7 @@ export const VelvetPaywallModal: React.FC<VelvetPaywallModalProps> = ({
                         type="button"
                         tabIndex={0}
                         disabled={submittingReq}
-                        onClick={() => startInstantCheckout('auto')}
+                        onClick={() => startInstantCheckout('tg_stars')}
                         className="flex-1 py-3 px-4 rounded-xl bg-gradient-to-r from-amber-400 via-yellow-400 to-rose-500 hover:brightness-110 disabled:opacity-50 text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg shadow-amber-500/25 transition-all tv-btn-focus focus:outline-none"
                       >
                         {submittingReq ? (
@@ -501,7 +518,7 @@ export const VelvetPaywallModal: React.FC<VelvetPaywallModalProps> = ({
                           <Star className="w-4 h-4 fill-slate-950" />
                         )}
                         <span>
-                          Оплатити карткою в Telegram • {planPriceLabel} ({starsForPlan} ⭐)
+                          Оплатити карткою / Stars • {planPriceLabel} ({starsForPlan} ⭐)
                         </span>
                       </button>
 

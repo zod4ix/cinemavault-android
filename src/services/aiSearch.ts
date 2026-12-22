@@ -632,6 +632,63 @@ function extractTargetYear(query: string): number | null {
   return null;
 }
 
+const NUMBER_WORD_MAP: Record<string, number> = {
+  один: 1, одного: 1, одну: 1, одно: 1, one: 1,
+  два: 2, дві: 2, две: 2, two: 2,
+  три: 3, three: 3,
+  чотири: 4, четыре: 4, four: 4,
+  "п'ять": 5, пять: 5, five: 5,
+  шість: 6, шесть: 6, six: 6,
+  сім: 7, семь: 7, seven: 7,
+  вісім: 8, восемь: 8, eight: 8,
+  "дев'ять": 9, девять: 9, nine: 9,
+  десять: 10, ten: 10,
+  дванадцять: 12, двенадцать: 12, twelve: 12,
+  "п'ятнадцять": 15, пятнадцать: 15, fifteen: 15,
+};
+
+function extractRequestedCount(query: string): number | null {
+  const q = query.toLowerCase();
+  const topMatch = q.match(/(?:топ|top)[\s-]*(\d{1,2})\b/i);
+  if (topMatch) {
+    const n = parseInt(topMatch[1], 10);
+    if (n >= 1 && n <= 15) return n;
+  }
+  const nounPattern =
+    '(?:фільм(?:и|ів|а)?|кіно|серіал(?:и|ів|а|ы|ов)?|мульт(?:ик(?:и|ів)?|фільм(?:и|ів)?)|аніме|варіант(?:и|ів|а|ы|ов)?|реліз(?:и|ів)?|новин(?:ки|ок)|підбірк(?:и|у)|картин(?:и)?|штук|movie|movies|film|films|series|shows|anime|cartoons|picks|titles|фильм(?:а|ов|ы)?|кино|мультфильм(?:а|ов|ы)?|аниме)';
+  const digitBeforeNoun = q.match(new RegExp(`\\b(\\d{1,2})\\s+(?:най\\w+\\s+|кращ\\w+\\s+|топ\\w*\\s+|останн\\w+\\s+|свіж\\w+\\s+|нов\\w+\\s+|best\\s+|top\\s+|latest\\s+|new\\s+|лучш\\w+\\s+|последн\\w+\\s+)?${nounPattern}\\b`, 'i'));
+  if (digitBeforeNoun) {
+    const n = parseInt(digitBeforeNoun[1], 10);
+    if (n >= 1 && n <= 15) return n;
+  }
+  const wordBeforeNoun = q.match(
+    new RegExp(
+      `\\b(один|одного|одну|одно|два|дві|две|три|чотири|четыре|п'ять|пять|шість|шесть|сім|семь|вісім|восемь|дев'ять|девять|десять|дванадцять|двенадцать|п'ятнадцять|пятнадцать|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen)\\s+(?:най\\w+\\s+|кращ\\w+\\s+|останн\\w+\\s+|свіж\\w+\\s+|нов\\w+\\s+|best\\s+|latest\\s+|new\\s+|лучш\\w+\\s+)?${nounPattern}\\b`,
+      'i'
+    )
+  );
+  if (wordBeforeNoun) {
+    const n = NUMBER_WORD_MAP[wordBeforeNoun[1].toLowerCase()];
+    if (n && n >= 1 && n <= 15) return n;
+  }
+  return null;
+}
+
+function extractRequestedMediaType(query: string): 'movie' | 'tv' | 'anime' | 'cartoon' | null {
+  const q = query.toLowerCase();
+  if (/\b(аніме|аниме|anime)\b/i.test(q)) return 'anime';
+  if (/\b(мультик|мультики|мультфільм|мультфільми|мультфильм|мультфильмы|cartoon|cartoons|animation)\b/i.test(q)) {
+    return 'cartoon';
+  }
+  if (/\b(серіал|серіали|серіалів|сериал|сериалы|сериалов|series|tv show|tv shows|dorama|дорама)\b/i.test(q)) {
+    return 'tv';
+  }
+  if (/\b(фільм|фільми|фільмів|кіно|фильм|фильмы|фильмов|movie|movies|film|films)\b/i.test(q)) {
+    return 'movie';
+  }
+  return null;
+}
+
 function extractCandidateActorName(query: string, explicitHint?: string): string | null {
   if (explicitHint && explicitHint.trim().length >= 2) return explicitHint.trim();
   const clean = query.trim();
@@ -755,6 +812,8 @@ export async function resolveMoviesByDescription(
     appLanguage === 'en' ? 'English' : appLanguage === 'ru' ? 'Russian' : 'Ukrainian';
 
   const targetYear = extractTargetYear(description);
+  const requestedCount = extractRequestedCount(description);
+  const requestedMediaType = extractRequestedMediaType(description);
   const actorCandidate = extractCandidateActorName(description, options?.actorHint);
 
   // Pre-LLM Live Grounding: fetch real-world facts in parallel (max ~4.5s)
@@ -815,6 +874,28 @@ export async function resolveMoviesByDescription(
     groundingBlocks.push(yearLines.join('\n'));
   }
 
+  if (requestedCount || requestedMediaType) {
+    const constraintLines: string[] = ['STRICT USER REQUEST CONSTRAINTS (MUST OBEY 100%):'];
+    if (requestedCount) {
+      constraintLines.push(
+        `- EXACT COUNT: The user explicitly requested EXACTLY ${requestedCount} item(s). Return EXACTLY ${requestedCount} unique items in "suggestions" (never ${requestedCount + 1}, never ${Math.max(1, requestedCount - 1)}).`
+      );
+    }
+    if (requestedMediaType) {
+      constraintLines.push(
+        `- EXACT FORMAT: The user specifically asked for "${requestedMediaType}". Prioritize "${requestedMediaType}" items and set "mediaType": "${requestedMediaType}".`
+      );
+    }
+    groundingBlocks.push(constraintLines.join('\n'));
+  }
+
+  const desiredCountLabel = requestedCount
+    ? `EXACTLY ${requestedCount}`
+    : '6 to 8';
+  const desiredCountShort = requestedCount
+    ? `EXACTLY ${requestedCount} items`
+    : '6-8 items';
+
   const prompt = `You are CinemaVault PRO's luxury concierge film encyclopedia.
 ${groundingBlocks.join('\n\n')}
 
@@ -823,11 +904,11 @@ User query: "${description.trim()}"
 Determine if the user is asking about a PERSON/ACTOR/DIRECTOR ("actor") or MOVIE RECOMMENDATIONS/PLOT ("movies"):
 - For "actor" queries (e.g. "Сільвестр Сталлоне", "Ален Делон", "фільми з Арманом Ассанте", "останні 5 фільмів Скарлетт Йоханссон"):
   1) Fill "actorInfo" strictly using verified facts above: localized "name", exact official IMDb English "englishName", concise 2-sentence "bio" (reflecting whether they are living or deceased!), "residence" (or null if deceased), "latestMovie" (most recent released film/series + year), "upcomingProject" (ONLY if living AND genuinely in production for ${currentYear}+; set to null if deceased or no confirmed future project).
-  2) Fill "suggestions" with 6 to 8 verified real films/series featuring them (if user asked for latest N films, sort newest first!).
+  2) Fill "suggestions" with ${desiredCountLabel} verified real films/series featuring them (if user asked for latest N films, sort newest first!).
   3) Fill "topRecommendation" with the single best must-watch film first + why to watch it.
-- For "movies" queries (e.g. "Дай фільми за 2026 рік", "фільм про Титанік", "підбери трилер"):
+- For "movies" queries (e.g. "Дай 5 фільмів за 2026 рік", "фільм про Титанік", "підбери трилер"):
   1) Set "queryType": "movies", "actorInfo": null.
-  2) Fill "topRecommendation" + 6 to 8 exact real titles in "suggestions" matching the user's requested year/genre/plot. If the user asked for ${targetYear || currentYear}, use verified ${targetYear || currentYear} releases from the live context above!
+  2) Fill "topRecommendation" + ${desiredCountLabel} exact real titles in "suggestions" matching EVERY detail of the user's requested count, year, format, genre, and plot. If the user asked for ${targetYear || currentYear}, use verified ${targetYear || currentYear} releases from the live context above!
 
 STRICT ACCURACY & LANGUAGE RULES:
 - Every "englishTitle" MUST be the exact official IMDb/TMDB English title (never invent titles or mix up casts/years).
@@ -873,7 +954,7 @@ Return ONLY valid JSON:
     }
   ]
 }
-Keep "filmingHighlights" to 3 items and "suggestions" to 6-8 items. mediaType must be "movie", "tv", "cartoon", or "anime".`;
+Keep "filmingHighlights" to 3 items and "suggestions" to ${desiredCountShort}. mediaType must be "movie", "tv", "cartoon", or "anime".`;
 
   let rawText = '';
   const validateJsonOut = (txt: string) => {
@@ -975,10 +1056,10 @@ Keep "filmingHighlights" to 3 items and "suggestions" to 6-8 items. mediaType mu
 
   const parsed = parseJsonFromAiText(rawText);
 
-  let suggestions: AiMovieSuggestion[] = Array.isArray(parsed?.suggestions)
+  const maxSuggestions = requestedCount || 8;
+  const rawSuggestions: AiMovieSuggestion[] = Array.isArray(parsed?.suggestions)
     ? parsed.suggestions
         .filter((s: any) => s && (s.englishTitle || s.localTitle))
-        .slice(0, 8)
         .map((s: any) => ({
           englishTitle: String(s.englishTitle || s.localTitle || '').trim(),
           localTitle: String(s.localTitle || s.englishTitle || '').trim(),
@@ -993,16 +1074,34 @@ Keep "filmingHighlights" to 3 items and "suggestions" to 6-8 items. mediaType mu
         }))
     : [];
 
+  // Deduplicate by English title while preserving order
+  const dedupedSuggestions: AiMovieSuggestion[] = [];
+  const seenSug = new Set<string>();
+  for (const s of rawSuggestions) {
+    const key = s.englishTitle.toLowerCase();
+    if (!key || seenSug.has(key)) continue;
+    seenSug.add(key);
+    dedupedSuggestions.push(s);
+  }
+  let suggestions: AiMovieSuggestion[] = dedupedSuggestions.slice(0, maxSuggestions);
+
   // Post-LLM Year Reality Verification: if user explicitly requested a year (e.g. 2026),
   // ensure we prioritize that year and supplement from verified live catalog hits if LLM returned old titles.
   if (targetYear && liveYearCtx && liveYearCtx.liveItems.length > 0) {
     const exactSuggestions = suggestions.filter((s) => s.year === targetYear);
-    if (exactSuggestions.length < 4) {
+    const minNeeded = requestedCount ? Math.min(requestedCount, 4) : 4;
+    if (exactSuggestions.length < minNeeded || exactSuggestions.length < (requestedCount || 0)) {
       const seenEn = new Set(exactSuggestions.map((s) => s.englishTitle.toLowerCase()));
       const supplemented: AiMovieSuggestion[] = [...exactSuggestions];
-      for (const item of liveYearCtx.liveItems) {
+      const sortedLive = requestedMediaType
+        ? [
+            ...liveYearCtx.liveItems.filter((i) => i.mediaType === requestedMediaType),
+            ...liveYearCtx.liveItems.filter((i) => i.mediaType !== requestedMediaType),
+          ]
+        : liveYearCtx.liveItems;
+      for (const item of sortedLive) {
         if (item.year !== targetYear) continue;
-        if (supplemented.length >= 8) break;
+        if (supplemented.length >= maxSuggestions) break;
         const enTitle = (item.originalTitle || item.title).trim();
         if (seenEn.has(enTitle.toLowerCase())) continue;
         seenEn.add(enTitle.toLowerCase());
@@ -1019,12 +1118,11 @@ Keep "filmingHighlights" to 3 items and "suggestions" to 6-8 items. mediaType mu
                 : `Перевірений реліз ${targetYear} року`,
         });
       }
-      if (supplemented.length >= 4) {
-        suggestions = supplemented;
+      if (supplemented.length >= minNeeded) {
+        suggestions = supplemented.slice(0, maxSuggestions);
       } else {
-        // Keep exact year items first, then remaining suggestions
         const rest = suggestions.filter((s) => s.year !== targetYear);
-        suggestions = [...supplemented, ...rest].slice(0, 8);
+        suggestions = [...supplemented, ...rest].slice(0, maxSuggestions);
       }
     }
   }
