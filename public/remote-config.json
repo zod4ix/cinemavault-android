@@ -1,17 +1,17 @@
 {
-  "version": 8,
-  "updatedAt": 1798120446720,
+  "version": 9,
+  "updatedAt": 1798206455840,
   "updatedBy": "github-daily-self-heal",
   "strmfreeMirrors": [
-    "https://strmfree.st",
     "https://strmfree.pk",
-    "https://streamfree.top"
+    "https://streamfree.top",
+    "https://strmfree.st"
   ],
   "rezkaMirrors": [
     "api.kinogram.best",
     "api.delivembd.ws",
-    "api.namy.ws",
-    "api.embess.ws"
+    "api.embess.ws",
+    "api.namy.ws"
   ],
   "hlsNodes": {
     "nbcSportsNow": "https://d4whmvwm0rdvi.cloudfront.net/10007/99993008/hls/master.m3u8?ads.xumo_channelId=99993008",
@@ -125,6 +125,6 @@
     "totalChecked": 27,
     "healthyCount": 25,
     "repairedCount": 0,
-    "lastProbeIso": "2026-12-24T13:54:06.720Z"
+    "lastProbeIso": "2026-12-25T13:47:35.840Z"
   }
 }
