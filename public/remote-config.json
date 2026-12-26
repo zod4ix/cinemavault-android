@@ -1,6 +1,6 @@
 {
-  "version": 9,
-  "updatedAt": 1798206455840,
+  "version": 10,
+  "updatedAt": 1798290245160,
   "updatedBy": "github-daily-self-heal",
   "strmfreeMirrors": [
     "https://strmfree.pk",
@@ -10,8 +10,8 @@
   "rezkaMirrors": [
     "api.kinogram.best",
     "api.delivembd.ws",
-    "api.embess.ws",
-    "api.namy.ws"
+    "api.namy.ws",
+    "api.embess.ws"
   ],
   "hlsNodes": {
     "nbcSportsNow": "https://d4whmvwm0rdvi.cloudfront.net/10007/99993008/hls/master.m3u8?ads.xumo_channelId=99993008",
@@ -125,6 +125,6 @@
     "totalChecked": 27,
     "healthyCount": 25,
     "repairedCount": 0,
-    "lastProbeIso": "2026-12-25T13:47:35.840Z"
+    "lastProbeIso": "2026-12-26T13:04:05.160Z"
   }
 }
