@@ -1,17 +1,17 @@
 {
-  "bundleId": "3.9.0-20261227-0910-d41d0b09d3bd",
-  "appVersion": "3.9.0",
-  "createdAt": "2026-12-27T09:10:41.578Z",
+  "bundleId": "3.9.1-20261227-0924-014dad5e12c1",
+  "appVersion": "3.9.1",
+  "createdAt": "2026-12-27T09:24:53.536Z",
   "files": [
+    {
+      "path": "assets/index-2NQkEZnV.js",
+      "sha256": "e45c40ee1b1524f654e01537fddf7afaea9a982c6745fb26959b74bb81aa024a",
+      "size": 1595659
+    },
     {
       "path": "assets/index-Bjz8vWRd.css",
       "sha256": "b6e12924965d246ced1972f76d52711e66a6183aa551cc39c565beffcc4c8712",
       "size": 109003
-    },
-    {
-      "path": "assets/index-i0LTcJrc.js",
-      "sha256": "418c8f8976550cc250139bc4e97ed95b09763a294f1cb1a1637cb40edd27b295",
-      "size": 1596074
     },
     {
       "path": "cinemavault-logo.png",
@@ -35,7 +35,7 @@
     },
     {
       "path": "index.html",
-      "sha256": "8bcdde0587acee35276a015119634aa5fb8894fe233dbe1358bc96660f50977e",
+      "sha256": "7780fce686c98e5361b922bfb50d0724f60c4727ed4072772ceaa11b926612c6",
       "size": 1385
     },
     {
@@ -45,8 +45,8 @@
     },
     {
       "path": "remote-config.json",
-      "sha256": "2b6592bdcde9162f84be730a43a988cdee7a510b17483f80048b185cc688cb3b",
-      "size": 6330
+      "sha256": "4a6150f9b345da8ac8b9ab7f903d3ca1a6436fbf71163c8f1386b420c9329b41",
+      "size": 5406
     },
     {
       "path": "youtube-banner-2048x1152.png",
