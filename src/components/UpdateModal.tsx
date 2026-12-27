@@ -22,6 +22,7 @@ import {
 } from '../services/updater';
 import { selfHealService, DiagnosticReport } from '../services/selfHeal';
 import { remoteConfigService } from '../services/remoteConfig';
+import { otaBundleService } from '../services/otaBundle';
 import { useLanguage } from '../i18n/LanguageContext';
 
 interface UpdateModalProps {
@@ -100,11 +101,20 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       setDiagReport(report);
       onRegenerateApp();
       const okCount = report.checks.filter((c) => c.ok).length;
-      setHealDoneMsg(
-        report.repairedStorageCount > 0
-          ? `Виправлено ${report.repairedStorageCount} записів, OTA v${report.manifestVersion} синхронізовано (${okCount}/${report.checks.length} вузлів ОК)!`
-          : `Самодіагностика завершена: ${okCount}/${report.checks.length} модулів активні • OTA v${report.manifestVersion} • ${report.healthyStreamsCount} потоків`
-      );
+      if (report.otaBundleUpdated) {
+        setHealDoneMsg(
+          `Завантажено оновлені файли інтерфейсу (OTA ${report.otaBundleId})! Застосовуємо оновлення...`
+        );
+        setTimeout(() => {
+          otaBundleService.reloadApp();
+        }, 1200);
+      } else {
+        setHealDoneMsg(
+          report.repairedStorageCount > 0
+            ? `Виправлено ${report.repairedStorageCount} записів, OTA v${report.manifestVersion} синхронізовано (${okCount}/${report.checks.length} вузлів ОК)!`
+            : `Самодіагностика завершена: ${okCount}/${report.checks.length} модулів активні • OTA v${report.manifestVersion} • ${report.healthyStreamsCount} потоків`
+        );
+      }
     } finally {
       setIsHealing(false);
     }

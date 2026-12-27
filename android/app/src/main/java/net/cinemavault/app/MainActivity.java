@@ -48,16 +48,21 @@ import com.getcapacitor.BridgeWebChromeClient;
 import com.getcapacitor.BridgeWebViewClient;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 public class MainActivity extends BridgeActivity {
 
@@ -257,9 +262,14 @@ public class MainActivity extends BridgeActivity {
                 @Override
                 public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                     if (request != null && request.getUrl() != null) {
-                        String urlStr = request.getUrl().toString();
+                        Uri reqUri = request.getUrl();
+                        String urlStr = reqUri.toString();
                         if (isAdRequest(urlStr)) {
                             return new WebResourceResponse("text/plain", "UTF-8", new ByteArrayInputStream(new byte[0]));
+                        }
+                        WebResourceResponse otaRes = tryServeFromOtaBundle(reqUri);
+                        if (otaRes != null) {
+                            return otaRes;
                         }
                     }
                     return super.shouldInterceptRequest(view, request);
@@ -289,6 +299,14 @@ public class MainActivity extends BridgeActivity {
                     return true;
                 }
             });
+
+            // Silently check & download OTA Web Bundle updates on startup
+            new Thread(() -> {
+                try {
+                    Thread.sleep(1500);
+                    syncOtaBundleInternal(null);
+                } catch (Exception ignored) {}
+            }).start();
 
             // Subclass BridgeWebChromeClient to support fullscreen video & block ad popups
             webView.setWebChromeClient(new BridgeWebChromeClient(this.bridge) {
@@ -2073,6 +2091,338 @@ public class MainActivity extends BridgeActivity {
                     startActivity(intent);
                 } catch (Exception ignored) {}
             });
+        }
+
+        @JavascriptInterface
+        public String getOtaBundleStatus() {
+            return getOtaBundleStatusJson();
+        }
+
+        @JavascriptInterface
+        public void syncOtaBundle(String customBaseUrlsJson) {
+            new Thread(() -> syncOtaBundleInternal(customBaseUrlsJson)).start();
+        }
+
+        @JavascriptInterface
+        public void reloadApp() {
+            runOnUiThread(() -> {
+                try {
+                    if (bridge != null && bridge.getWebView() != null) {
+                        bridge.getWebView().clearCache(false);
+                        bridge.getWebView().reload();
+                    }
+                } catch (Exception ignored) {}
+            });
+        }
+    }
+
+    private static final String[] DEFAULT_OTA_BASE_URLS = new String[] {
+        "https://raw.githubusercontent.com/zod4ix/cinemavault-android/main/ota-bundle",
+        "https://cdn.jsdelivr.net/gh/zod4ix/cinemavault-android@main/ota-bundle"
+    };
+
+    private volatile boolean otaSyncRunning = false;
+
+    private File getOtaBundleDir() {
+        return new File(getFilesDir(), "ota_bundle");
+    }
+
+    private org.json.JSONObject getActiveOtaMeta() {
+        try {
+            File dir = getOtaBundleDir();
+            File metaFile = new File(dir, "active_bundle.json");
+            File indexFile = new File(dir, "index.html");
+            if (!metaFile.exists() || !indexFile.exists()) return null;
+            byte[] bytes = readAllBytesFromFile(metaFile);
+            org.json.JSONObject meta = new org.json.JSONObject(new String(bytes, StandardCharsets.UTF_8));
+            String currentVer = getAppVersionName();
+            if (!currentVer.equals(meta.optString("appVersion", ""))) return null;
+            if (meta.optString("bundleId", "").isEmpty()) return null;
+            return meta;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private String getOtaBundleStatusJson() {
+        try {
+            org.json.JSONObject meta = getActiveOtaMeta();
+            org.json.JSONObject res = new org.json.JSONObject();
+            res.put("hasOtaBundle", meta != null);
+            res.put("bundleId", meta != null ? meta.optString("bundleId", "") : "");
+            res.put("updatedAt", meta != null ? meta.optLong("updatedAt", 0) : 0);
+            res.put("filesCount", meta != null ? meta.optInt("filesCount", 0) : 0);
+            res.put("appVersion", getAppVersionName());
+            return res.toString();
+        } catch (Exception e) {
+            return "{}";
+        }
+    }
+
+    private WebResourceResponse tryServeFromOtaBundle(Uri uri) {
+        try {
+            if (uri == null) return null;
+            String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.US) : "";
+            if (!"localhost".equals(host) && !"127.0.0.1".equals(host)) return null;
+
+            if (getActiveOtaMeta() == null) return null;
+            File otaDir = getOtaBundleDir();
+
+            String path = uri.getPath();
+            if (path == null || path.isEmpty() || "/".equals(path)) {
+                path = "/index.html";
+            }
+            if (path.contains("..")) return null;
+            String rel = path.startsWith("/") ? path.substring(1) : path;
+
+            File target = new File(otaDir, rel);
+            if (!target.exists() || target.isDirectory()) {
+                // SPA route fallback only if path has no file extension
+                if (!rel.contains(".")) {
+                    target = new File(otaDir, "index.html");
+                    rel = "index.html";
+                } else {
+                    return null;
+                }
+            }
+            if (!target.exists() || !target.isFile()) return null;
+
+            String mime = getMimeTypeForOtaPath(rel);
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Access-Control-Allow-Origin", "*");
+            headers.put("Cache-Control", rel.endsWith(".html") ? "no-cache" : "public, max-age=3600");
+            return new WebResourceResponse(mime, "UTF-8", 200, "OK", headers, new FileInputStream(target));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String getMimeTypeForOtaPath(String path) {
+        String lower = path.toLowerCase(Locale.US);
+        if (lower.endsWith(".html")) return "text/html";
+        if (lower.endsWith(".js") || lower.endsWith(".mjs")) return "application/javascript";
+        if (lower.endsWith(".css")) return "text/css";
+        if (lower.endsWith(".json")) return "application/json";
+        if (lower.endsWith(".svg")) return "image/svg+xml";
+        if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+        if (lower.endsWith(".webp")) return "image/webp";
+        if (lower.endsWith(".woff2")) return "font/woff2";
+        if (lower.endsWith(".woff")) return "font/woff";
+        if (lower.endsWith(".ttf")) return "font/ttf";
+        if (lower.endsWith(".wasm")) return "application/wasm";
+        return "application/octet-stream";
+    }
+
+    private static byte[] readAllBytesFromFile(File f) throws Exception {
+        try (FileInputStream fis = new FileInputStream(f);
+             ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int r;
+            while ((r = fis.read(buf)) != -1) bos.write(buf, 0, r);
+            return bos.toByteArray();
+        }
+    }
+
+    private static byte[] httpGetBytes(String urlStr, int timeoutMs) throws Exception {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(urlStr);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setInstanceFollowRedirects(true);
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setRequestProperty("Cache-Control", "no-cache");
+            conn.setRequestProperty("User-Agent", "CinemaVault-PRO-Android");
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) {
+                throw new Exception("HTTP " + code);
+            }
+            try (InputStream is = conn.getInputStream();
+                 ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[16384];
+                int r;
+                while ((r = is.read(buf)) != -1) bos.write(buf, 0, r);
+                return bos.toByteArray();
+            }
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static String sha256Hex(byte[] data) throws Exception {
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        byte[] digest = md.digest(data);
+        StringBuilder sb = new StringBuilder(digest.length * 2);
+        for (byte b : digest) {
+            sb.append(String.format(Locale.US, "%02x", b & 0xff));
+        }
+        return sb.toString();
+    }
+
+    private static void deleteRecursive(File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            File[] children = f.listFiles();
+            if (children != null) {
+                for (File c : children) deleteRecursive(c);
+            }
+        }
+        //noinspection ResultOfMethodCallIgnored
+        f.delete();
+    }
+
+    private void emitOtaBundleResult(org.json.JSONObject result) {
+        runOnUiThread(() -> {
+            try {
+                if (bridge != null && bridge.getWebView() != null) {
+                    String js = "window.dispatchEvent(new CustomEvent('cinema-ota-bundle-result', { detail: " +
+                        result.toString() + " }));";
+                    bridge.getWebView().evaluateJavascript(js, null);
+                }
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private void syncOtaBundleInternal(String customBaseUrlsJson) {
+        if (otaSyncRunning) return;
+        otaSyncRunning = true;
+        org.json.JSONObject finalResult = new org.json.JSONObject();
+        try {
+            List<String> candidates = new ArrayList<>();
+            if (customBaseUrlsJson != null && !customBaseUrlsJson.trim().isEmpty()) {
+                try {
+                    org.json.JSONArray arr = new org.json.JSONArray(customBaseUrlsJson);
+                    for (int i = 0; i < arr.length(); i++) {
+                        String u = arr.optString(i, "").trim().replaceAll("/+$", "");
+                        if (!u.isEmpty() && !candidates.contains(u)) candidates.add(u);
+                    }
+                } catch (Exception ignored) {}
+            }
+            for (String u : DEFAULT_OTA_BASE_URLS) {
+                if (!candidates.contains(u)) candidates.add(u);
+            }
+
+            org.json.JSONObject currentMeta = getActiveOtaMeta();
+            String currentBundleId = currentMeta != null ? currentMeta.optString("bundleId", "") : "";
+            String currentVer = getAppVersionName();
+
+            for (String baseUrl : candidates) {
+                try {
+                    long bust = System.currentTimeMillis();
+                    byte[] rawManifest = httpGetBytes(baseUrl + "/manifest.json?t=" + bust, 7000);
+                    org.json.JSONObject manifest = new org.json.JSONObject(new String(rawManifest, StandardCharsets.UTF_8));
+                    String bundleId = manifest.optString("bundleId", "");
+                    org.json.JSONArray files = manifest.optJSONArray("files");
+                    if (bundleId.isEmpty() || files == null || files.length() == 0) continue;
+
+                    if (bundleId.equals(currentBundleId)) {
+                        finalResult.put("ok", true);
+                        finalResult.put("updated", false);
+                        finalResult.put("bundleId", bundleId);
+                        finalResult.put("changedFiles", 0);
+                        finalResult.put("totalFiles", files.length());
+                        emitOtaBundleResult(finalResult);
+                        return;
+                    }
+
+                    File otaDir = getOtaBundleDir();
+                    File stagingDir = new File(getFilesDir(), "ota_bundle_staging");
+                    deleteRecursive(stagingDir);
+                    //noinspection ResultOfMethodCallIgnored
+                    stagingDir.mkdirs();
+
+                    int changedFiles = 0;
+                    for (int i = 0; i < files.length(); i++) {
+                        org.json.JSONObject entry = files.getJSONObject(i);
+                        String relPath = entry.optString("path", "").replaceAll("^/+", "");
+                        String expectedHash = entry.optString("sha256", "");
+                        if (relPath.isEmpty() || relPath.contains("..")) {
+                            throw new Exception("Invalid OTA path");
+                        }
+                        File stageFile = new File(stagingDir, relPath);
+                        if (stageFile.getParentFile() != null) {
+                            //noinspection ResultOfMethodCallIgnored
+                            stageFile.getParentFile().mkdirs();
+                        }
+
+                        boolean reused = false;
+                        File existingFile = new File(otaDir, relPath);
+                        if (!expectedHash.isEmpty() && existingFile.exists() && existingFile.isFile()) {
+                            byte[] existingBytes = readAllBytesFromFile(existingFile);
+                            if (expectedHash.equalsIgnoreCase(sha256Hex(existingBytes))) {
+                                try (FileOutputStream fos = new FileOutputStream(stageFile)) {
+                                    fos.write(existingBytes);
+                                }
+                                reused = true;
+                            }
+                        }
+
+                        if (!reused) {
+                            byte[] downloaded = httpGetBytes(baseUrl + "/" + relPath + "?t=" + bust, 15000);
+                            if (!expectedHash.isEmpty() && !expectedHash.equalsIgnoreCase(sha256Hex(downloaded))) {
+                                throw new Exception("SHA-256 mismatch for " + relPath);
+                            }
+                            try (FileOutputStream fos = new FileOutputStream(stageFile)) {
+                                fos.write(downloaded);
+                            }
+                            changedFiles++;
+                        }
+                    }
+
+                    org.json.JSONObject nextMeta = new org.json.JSONObject();
+                    nextMeta.put("bundleId", bundleId);
+                    nextMeta.put("appVersion", currentVer);
+                    nextMeta.put("updatedAt", System.currentTimeMillis());
+                    nextMeta.put("filesCount", files.length());
+                    nextMeta.put("source", baseUrl);
+                    try (FileOutputStream fos = new FileOutputStream(new File(stagingDir, "active_bundle.json"))) {
+                        fos.write(nextMeta.toString(2).getBytes(StandardCharsets.UTF_8));
+                    }
+
+                    File backupDir = new File(getFilesDir(), "ota_bundle_prev");
+                    deleteRecursive(backupDir);
+                    if (otaDir.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        otaDir.renameTo(backupDir);
+                    }
+                    if (!stagingDir.renameTo(otaDir)) {
+                        // Rollback if rename failed
+                        if (backupDir.exists()) {
+                            //noinspection ResultOfMethodCallIgnored
+                            backupDir.renameTo(otaDir);
+                        }
+                        throw new Exception("Failed to activate staging OTA bundle");
+                    }
+                    deleteRecursive(backupDir);
+
+                    finalResult.put("ok", true);
+                    finalResult.put("updated", true);
+                    finalResult.put("bundleId", bundleId);
+                    finalResult.put("changedFiles", changedFiles);
+                    finalResult.put("totalFiles", files.length());
+                    emitOtaBundleResult(finalResult);
+                    return;
+                } catch (Exception ignored) {
+                    // Try next candidate mirror
+                }
+            }
+
+            finalResult.put("ok", false);
+            finalResult.put("updated", false);
+            finalResult.put("bundleId", currentBundleId);
+            finalResult.put("changedFiles", 0);
+            finalResult.put("error", "Unable to reach OTA bundle server");
+            emitOtaBundleResult(finalResult);
+        } catch (Exception e) {
+            try {
+                finalResult.put("ok", false);
+                finalResult.put("updated", false);
+                finalResult.put("error", e.getMessage() != null ? e.getMessage() : "OTA sync error");
+            } catch (Exception ignored) {}
+            emitOtaBundleResult(finalResult);
+        } finally {
+            otaSyncRunning = false;
         }
     }
 }

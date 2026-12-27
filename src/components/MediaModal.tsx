@@ -194,13 +194,14 @@ export const MediaModal: React.FC<MediaModalProps> = ({
   useEffect(() => {
     if (!media || isSuspended) return;
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (showShareModal) return;
       if (e.key === 'Escape') {
         onCloseRef.current();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [media, isSuspended]);
+  }, [media, isSuspended, showShareModal]);
 
   // Load similar movies & recommendations based on genre, plot, director and cast
   useEffect(() => {
@@ -366,14 +367,15 @@ export const MediaModal: React.FC<MediaModalProps> = ({
     : t('genreFilm');
 
   return (
-    <div
-      data-modal-scope="true"
-      data-modal-backdrop="true"
-      className={`fixed inset-0 z-50 ${
-        isSuspended ? 'hidden' : 'flex'
-      } items-end sm:items-center justify-center p-0 sm:p-6 bg-black/90 animate-fadeIn`}
-      onClick={onClose}
-    >
+    <>
+      <div
+        data-modal-scope="true"
+        data-modal-backdrop="true"
+        className={`fixed inset-0 z-50 ${
+          isSuspended ? 'hidden' : 'flex'
+        } items-end sm:items-center justify-center p-0 sm:p-6 bg-black/90 animate-fadeIn`}
+        onClick={onClose}
+      >
       <div 
         className="relative w-full max-w-4xl bg-[#0c101a] border-t sm:border border-white/15 rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col h-[94dvh] sm:h-auto sm:max-h-[88vh]"
         onClick={(e) => e.stopPropagation()}
@@ -1146,6 +1148,7 @@ export const MediaModal: React.FC<MediaModalProps> = ({
           )}
         </div>
       </div>
+      </div>
 
       {showShareModal && (
         <ShareModal
@@ -1154,6 +1157,6 @@ export const MediaModal: React.FC<MediaModalProps> = ({
           onClose={() => setShowShareModal(false)}
         />
       )}
-    </div>
+    </>
   );
 };

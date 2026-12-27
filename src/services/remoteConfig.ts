@@ -12,6 +12,7 @@ export interface RemoteSelfHealManifest {
   version: number;
   updatedAt: number;
   updatedBy: string;
+  otaBundleBaseUrl?: string;
   strmfreeMirrors: string[];
   rezkaMirrors: string[];
   hlsNodes: Record<string, string>;

@@ -29,6 +29,17 @@ const bridgeApi = {
       return '';
     }
   },
+  syncOtaBundle: (customBaseUrls) => ipcRenderer.invoke('cinema-sync-ota-bundle', customBaseUrls),
+  getOtaBundleStatus: () => {
+    try {
+      return ipcRenderer.sendSync('cinema-get-ota-bundle-status') || '{}';
+    } catch {
+      return '{}';
+    }
+  },
+  reloadApp: () => {
+    ipcRenderer.send('cinema-reload-app');
+  },
 };
 
 try {

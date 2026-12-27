@@ -1,0 +1,57 @@
+{
+  "bundleId": "3.9.0-20261227-0910-d41d0b09d3bd",
+  "appVersion": "3.9.0",
+  "createdAt": "2026-12-27T09:10:41.578Z",
+  "files": [
+    {
+      "path": "assets/index-Bjz8vWRd.css",
+      "sha256": "b6e12924965d246ced1972f76d52711e66a6183aa551cc39c565beffcc4c8712",
+      "size": 109003
+    },
+    {
+      "path": "assets/index-i0LTcJrc.js",
+      "sha256": "418c8f8976550cc250139bc4e97ed95b09763a294f1cb1a1637cb40edd27b295",
+      "size": 1596074
+    },
+    {
+      "path": "cinemavault-logo.png",
+      "sha256": "caa004a2b5fd25f3df775a56695f38e0dc74f17aa56d9fafe91852646adbd183",
+      "size": 62053
+    },
+    {
+      "path": "cinemavault-logo.svg",
+      "sha256": "2394789b7c39eef7b58293382cef9e58bfa7d8a8f9d325316c86cc71e4a00212",
+      "size": 2788
+    },
+    {
+      "path": "cinemavault-social-banner.png",
+      "sha256": "188b4b730cfaf78fd02aeb2b43936d979fe83116dd60eee52a6083b03bf3280d",
+      "size": 61611
+    },
+    {
+      "path": "icon.png",
+      "sha256": "caa004a2b5fd25f3df775a56695f38e0dc74f17aa56d9fafe91852646adbd183",
+      "size": 62053
+    },
+    {
+      "path": "index.html",
+      "sha256": "8bcdde0587acee35276a015119634aa5fb8894fe233dbe1358bc96660f50977e",
+      "size": 1385
+    },
+    {
+      "path": "kinobox-player.html",
+      "sha256": "1f3eab05819dd836f31ffb1380021ca3938d6e308e95d9c062c7aca618fbc421",
+      "size": 11571
+    },
+    {
+      "path": "remote-config.json",
+      "sha256": "2b6592bdcde9162f84be730a43a988cdee7a510b17483f80048b185cc688cb3b",
+      "size": 6330
+    },
+    {
+      "path": "youtube-banner-2048x1152.png",
+      "sha256": "69a22be8970b7845d33937dac389ab83d311a32b34e50a298219ec9fc75a6abf",
+      "size": 1653798
+    }
+  ]
+}

@@ -743,15 +743,16 @@ function startLocalStaticServer() {
 
         // Prevent directory traversal
         const safePath = path.normalize(pathname).replace(/^(\.\.(\/|\\|$))+/, '');
-        let filePath = path.join(distDir, safePath);
+        const activeRoot = getActiveOtaRoot() || distDir;
+        let filePath = path.join(activeRoot, safePath);
 
         try {
           const stat = await fs.promises.stat(filePath);
           if (stat.isDirectory()) {
-            filePath = path.join(distDir, 'index.html');
+            filePath = path.join(activeRoot, 'index.html');
           }
         } catch {
-          filePath = path.join(distDir, 'index.html');
+          filePath = path.join(activeRoot, 'index.html');
         }
 
         const ext = path.extname(filePath).toLowerCase();
@@ -1112,6 +1113,234 @@ function setupIpcHandlers() {
     }
     downloadAndInstallDesktopUpdate(targetUrl);
   });
+
+  ipcMain.handle('cinema-sync-ota-bundle', async (_event, customBaseUrls) => {
+    return await syncOtaBundle(Array.isArray(customBaseUrls) ? customBaseUrls : undefined);
+  });
+
+  ipcMain.on('cinema-get-ota-bundle-status', (event) => {
+    try {
+      event.returnValue = JSON.stringify(getOtaBundleStatus());
+    } catch {
+      event.returnValue = '{}';
+    }
+  });
+
+  ipcMain.on('cinema-reload-app', () => {
+    try {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.reloadIgnoringCache();
+      }
+    } catch {
+      // ignore
+    }
+  });
+}
+
+const DEFAULT_OTA_BASE_URLS = [
+  'https://raw.githubusercontent.com/zod4ix/cinemavault-android/main/ota-bundle',
+  'https://cdn.jsdelivr.net/gh/zod4ix/cinemavault-android@main/ota-bundle',
+];
+
+function getOtaBundleDir() {
+  return path.join(app.getPath('userData'), 'ota-bundle');
+}
+
+function getOtaMetaPath() {
+  return path.join(getOtaBundleDir(), 'active_bundle.json');
+}
+
+function getActiveOtaMeta() {
+  try {
+    const metaPath = getOtaMetaPath();
+    if (!fs.existsSync(metaPath)) return null;
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    if (!meta || meta.appVersion !== PKG_VERSION || !meta.bundleId) return null;
+    if (!fs.existsSync(path.join(getOtaBundleDir(), 'index.html'))) return null;
+    return meta;
+  } catch {
+    return null;
+  }
+}
+
+function getActiveOtaRoot() {
+  return getActiveOtaMeta() ? getOtaBundleDir() : null;
+}
+
+function getOtaBundleStatus() {
+  const meta = getActiveOtaMeta();
+  return {
+    hasOtaBundle: Boolean(meta),
+    bundleId: meta?.bundleId || '',
+    updatedAt: meta?.updatedAt || 0,
+    filesCount: meta?.filesCount || 0,
+    appVersion: PKG_VERSION,
+  };
+}
+
+function fetchBufferWithRedirects(targetUrl, timeoutMs = 8000, redirectsLeft = 4) {
+  return new Promise((resolve, reject) => {
+    const client = targetUrl.startsWith('https:') ? https : http;
+    const req = client.get(
+      targetUrl,
+      {
+        headers: {
+          'User-Agent': `CinemaVault-PRO-Desktop/${PKG_VERSION}`,
+          'Cache-Control': 'no-cache',
+        },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        if (
+          res.statusCode >= 300 &&
+          res.statusCode < 400 &&
+          res.headers.location &&
+          redirectsLeft > 0
+        ) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, targetUrl).toString();
+          resolve(fetchBufferWithRedirects(nextUrl, timeoutMs, redirectsLeft - 1));
+          return;
+        }
+        if (res.statusCode < 200 || res.statusCode >= 300) {
+          res.resume();
+          reject(new Error(`HTTP ${res.statusCode}`));
+          return;
+        }
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve(Buffer.concat(chunks)));
+      }
+    );
+    req.on('timeout', () => {
+      req.destroy(new Error('Request timeout'));
+    });
+    req.on('error', reject);
+  });
+}
+
+let otaSyncInflight = null;
+
+async function syncOtaBundle(customBaseUrls) {
+  if (otaSyncInflight) return otaSyncInflight;
+  otaSyncInflight = (async () => {
+    const candidates = Array.from(
+      new Set([
+        ...(Array.isArray(customBaseUrls) ? customBaseUrls.filter(Boolean) : []),
+        ...DEFAULT_OTA_BASE_URLS,
+      ])
+    ).map((u) => String(u).replace(/\/+$/, ''));
+
+    const currentMeta = getActiveOtaMeta();
+
+    for (const baseUrl of candidates) {
+      try {
+        const bust = Date.now();
+        const rawManifest = await fetchBufferWithRedirects(`${baseUrl}/manifest.json?t=${bust}`, 6000);
+        const manifest = JSON.parse(rawManifest.toString('utf8'));
+        if (!manifest || !manifest.bundleId || !Array.isArray(manifest.files) || manifest.files.length === 0) {
+          continue;
+        }
+        if (currentMeta && currentMeta.bundleId === manifest.bundleId) {
+          return {
+            ok: true,
+            updated: false,
+            bundleId: currentMeta.bundleId,
+            changedFiles: 0,
+            totalFiles: manifest.files.length,
+          };
+        }
+
+        const otaDir = getOtaBundleDir();
+        const stagingDir = path.join(app.getPath('userData'), 'ota-bundle-staging');
+        if (fs.existsSync(stagingDir)) {
+          fs.rmSync(stagingDir, { recursive: true, force: true });
+        }
+        fs.mkdirSync(stagingDir, { recursive: true });
+
+        let changedFiles = 0;
+        for (const entry of manifest.files) {
+          const relPath = String(entry.path || '').replace(/^\/+/, '');
+          if (!relPath || relPath.includes('..')) {
+            throw new Error(`Invalid OTA path: ${relPath}`);
+          }
+          const stageFile = path.join(stagingDir, relPath);
+          fs.mkdirSync(path.dirname(stageFile), { recursive: true });
+
+          // Reuse existing local OTA file if sha256 matches
+          const existingFile = path.join(otaDir, relPath);
+          let reused = false;
+          if (entry.sha256 && fs.existsSync(existingFile)) {
+            const existingBuf = fs.readFileSync(existingFile);
+            const existingHash = crypto.createHash('sha256').update(existingBuf).digest('hex');
+            if (existingHash === entry.sha256) {
+              fs.writeFileSync(stageFile, existingBuf);
+              reused = true;
+            }
+          }
+
+          if (!reused) {
+            const fileUrl = `${baseUrl}/${relPath.split('/').map(encodeURIComponent).join('/')}?t=${bust}`;
+            const buf = await fetchBufferWithRedirects(fileUrl, 15000);
+            if (entry.sha256) {
+              const actualHash = crypto.createHash('sha256').update(buf).digest('hex');
+              if (actualHash !== entry.sha256) {
+                throw new Error(`SHA-256 mismatch for ${relPath}`);
+              }
+            }
+            fs.writeFileSync(stageFile, buf);
+            changedFiles++;
+          }
+        }
+
+        const nextMeta = {
+          bundleId: manifest.bundleId,
+          appVersion: PKG_VERSION,
+          updatedAt: Date.now(),
+          filesCount: manifest.files.length,
+          source: baseUrl,
+        };
+        fs.writeFileSync(
+          path.join(stagingDir, 'active_bundle.json'),
+          JSON.stringify(nextMeta, null, 2),
+          'utf8'
+        );
+
+        const backupDir = path.join(app.getPath('userData'), 'ota-bundle-prev');
+        if (fs.existsSync(backupDir)) {
+          fs.rmSync(backupDir, { recursive: true, force: true });
+        }
+        if (fs.existsSync(otaDir)) {
+          fs.renameSync(otaDir, backupDir);
+        }
+        fs.renameSync(stagingDir, otaDir);
+        if (fs.existsSync(backupDir)) {
+          fs.rmSync(backupDir, { recursive: true, force: true });
+        }
+
+        return {
+          ok: true,
+          updated: true,
+          bundleId: manifest.bundleId,
+          changedFiles,
+          totalFiles: manifest.files.length,
+        };
+      } catch (err) {
+        // Try next candidate mirror
+      }
+    }
+
+    return {
+      ok: false,
+      updated: false,
+      bundleId: currentMeta?.bundleId || '',
+      changedFiles: 0,
+      error: 'Unable to reach OTA bundle server',
+    };
+  })().finally(() => {
+    otaSyncInflight = null;
+  });
+  return otaSyncInflight;
 }
 
 let isDownloadingDesktopUpdate = false;
@@ -1689,6 +1918,9 @@ if (!gotTheLock) {
     await startLocalStaticServer();
     await createWindow();
     if (!isVerifyLaunch) {
+      setTimeout(() => {
+        syncOtaBundle().catch(() => {});
+      }, 1500);
       setTimeout(() => {
         try {
           const payload = {

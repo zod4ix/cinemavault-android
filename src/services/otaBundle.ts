@@ -1,0 +1,188 @@
+import { remoteConfigService } from './remoteConfig';
+
+export interface OtaBundleStatus {
+  hasOtaBundle: boolean;
+  bundleId: string;
+  updatedAt: number;
+  filesCount: number;
+  appVersion: string;
+}
+
+export interface OtaBundleSyncResult {
+  ok: boolean;
+  updated: boolean;
+  bundleId: string;
+  changedFiles: number;
+  totalFiles?: number;
+  error?: string;
+}
+
+const DEFAULT_EMPTY_STATUS: OtaBundleStatus = {
+  hasOtaBundle: false,
+  bundleId: '',
+  updatedAt: 0,
+  filesCount: 0,
+  appVersion: '',
+};
+
+let startupInitialized = false;
+let inflightSync: Promise<OtaBundleSyncResult> | null = null;
+
+function getBridge(): any {
+  return typeof window !== 'undefined' ? (window as any).AndroidCinemaBridge : undefined;
+}
+
+export const otaBundleService = {
+  isSupported(): boolean {
+    const bridge = getBridge();
+    return Boolean(bridge && typeof bridge.syncOtaBundle === 'function');
+  },
+
+  getStatus(): OtaBundleStatus {
+    try {
+      const bridge = getBridge();
+      if (!bridge || typeof bridge.getOtaBundleStatus !== 'function') {
+        return DEFAULT_EMPTY_STATUS;
+      }
+      const raw = bridge.getOtaBundleStatus();
+      const parsed = typeof raw === 'string' ? JSON.parse(raw || '{}') : raw;
+      return {
+        hasOtaBundle: Boolean(parsed?.hasOtaBundle),
+        bundleId: String(parsed?.bundleId || ''),
+        updatedAt: Number(parsed?.updatedAt || 0),
+        filesCount: Number(parsed?.filesCount || 0),
+        appVersion: String(parsed?.appVersion || ''),
+      };
+    } catch {
+      return DEFAULT_EMPTY_STATUS;
+    }
+  },
+
+  reloadApp(): void {
+    try {
+      const bridge = getBridge();
+      if (bridge && typeof bridge.reloadApp === 'function') {
+        bridge.reloadApp();
+        return;
+      }
+    } catch {
+      // fallback
+    }
+    if (typeof window !== 'undefined') {
+      window.location.reload();
+    }
+  },
+
+  async syncNow(customBaseUrls?: string[]): Promise<OtaBundleSyncResult> {
+    if (inflightSync) return inflightSync;
+
+    const bridge = getBridge();
+    if (!bridge || typeof bridge.syncOtaBundle !== 'function') {
+      return {
+        ok: false,
+        updated: false,
+        bundleId: '',
+        changedFiles: 0,
+        error: 'OTA bundle bridge unavailable in browser mode',
+      };
+    }
+
+    const manifestUrl = remoteConfigService.getManifest()?.otaBundleBaseUrl;
+    const urls = Array.from(
+      new Set([
+        ...(Array.isArray(customBaseUrls) ? customBaseUrls : []),
+        ...(manifestUrl ? [manifestUrl] : []),
+      ].filter(Boolean))
+    );
+
+    inflightSync = new Promise<OtaBundleSyncResult>((resolve) => {
+      let settled = false;
+      const finish = (res: OtaBundleSyncResult) => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener('cinema-ota-bundle-result', onNativeEvent as EventListener);
+        clearTimeout(timer);
+        resolve(res);
+      };
+
+      const onNativeEvent = (ev: CustomEvent<OtaBundleSyncResult>) => {
+        if (ev?.detail) {
+          finish(ev.detail);
+        }
+      };
+
+      const timer = setTimeout(() => {
+        finish({
+          ok: false,
+          updated: false,
+          bundleId: this.getStatus().bundleId,
+          changedFiles: 0,
+          error: 'OTA sync timeout',
+        });
+      }, 25000);
+
+      window.addEventListener('cinema-ota-bundle-result', onNativeEvent as EventListener);
+
+      try {
+        const ret = bridge.syncOtaBundle(
+          bridge.isDesktop ? urls : JSON.stringify(urls)
+        );
+        if (ret && typeof ret.then === 'function') {
+          ret
+            .then((res: OtaBundleSyncResult) => finish(res))
+            .catch((err: any) =>
+              finish({
+                ok: false,
+                updated: false,
+                bundleId: this.getStatus().bundleId,
+                changedFiles: 0,
+                error: String(err?.message || 'OTA sync error'),
+              })
+            );
+        }
+      } catch (err: any) {
+        finish({
+          ok: false,
+          updated: false,
+          bundleId: this.getStatus().bundleId,
+          changedFiles: 0,
+          error: String(err?.message || 'OTA sync error'),
+        });
+      }
+    }).finally(() => {
+      inflightSync = null;
+    });
+
+    return inflightSync;
+  },
+
+  initStartupAutoSync(): void {
+    if (startupInitialized || typeof window === 'undefined') return;
+    startupInitialized = true;
+
+    if (!this.isSupported()) return;
+
+    const handleAutoResult = (res: OtaBundleSyncResult) => {
+      // If a fresh OTA bundle was downloaded right after startup, reload cleanly once
+      if (res?.ok && res?.updated && typeof performance !== 'undefined' && performance.now() < 6000) {
+        const lastReloadKey = 'cv_ota_last_auto_reload_bundle';
+        try {
+          if (sessionStorage.getItem(lastReloadKey) === res.bundleId) return;
+          sessionStorage.setItem(lastReloadKey, res.bundleId);
+        } catch {
+          // ignore
+        }
+        this.reloadApp();
+      }
+    };
+
+    window.addEventListener('cinema-ota-bundle-result', ((ev: CustomEvent<OtaBundleSyncResult>) => {
+      if (ev?.detail) handleAutoResult(ev.detail);
+    }) as EventListener);
+
+    // Also trigger sync from JS side (uses remoteConfig.otaBundleBaseUrl if configured)
+    setTimeout(() => {
+      this.syncNow().then(handleAutoResult).catch(() => {});
+    }, 2000);
+  },
+};

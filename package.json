@@ -16,6 +16,7 @@
     "sync:version": "node scripts/sync_version.mjs",
     "prebuild": "node -e \"if(require('fs').existsSync('scripts/sync_version.mjs')) import('./scripts/sync_version.mjs')\"",
     "build": "tsc && vite build",
+    "ota:pack": "npm run build && node scripts/publish_ota.mjs",
     "preview": "vite preview",
     "test": "node scripts/qa_test_suite.mjs",
     "cap:sync": "npm run build && npx cap sync",

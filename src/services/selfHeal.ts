@@ -1,6 +1,7 @@
 import React from 'react';
 import { storageService } from './storage';
 import { remoteConfigService } from './remoteConfig';
+import { otaBundleService, OtaBundleSyncResult } from './otaBundle';
 
 export interface DiagnosticCheck {
   id: string;
@@ -12,6 +13,8 @@ export interface DiagnosticCheck {
 export interface DiagnosticReport {
   repairedStorageCount: number;
   otaSynced: boolean;
+  otaBundleUpdated: boolean;
+  otaBundleId: string;
   manifestVersion: number;
   healthyStreamsCount: number;
   quarantinedCount: number;
@@ -98,19 +101,41 @@ export const selfHealService = {
     await this.regenerateTransientCaches();
 
     const manifest = await remoteConfigService.syncNow(true);
+    const otaBundlePromise: Promise<OtaBundleSyncResult | null> = otaBundleService.isSupported()
+      ? otaBundleService.syncNow().catch(() => null)
+      : Promise.resolve(null);
     const activeMirror = manifest?.strmfreeMirrors?.[0] || 'https://strmfree.st';
     const sampleHls =
       manifest?.hlsNodes?.nbcSportsNow ||
       'https://d4whmvwm0rdvi.cloudfront.net/10007/99993008/hls/master.m3u8?ads.xumo_channelId=99993008';
 
-    const [cfOk, espnOk, sfOk, hlsOk] = await Promise.all([
+    const [cfOk, espnOk, sfOk, hlsOk, otaBundleRes] = await Promise.all([
       this.probeEndpoint('https://cinemavault-velvet-hub.zod4ix.workers.dev/health'),
       this.probeEndpoint('https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard'),
       this.probeEndpoint(`${activeMirror}/streams`),
       this.probeEndpoint(sampleHls),
+      otaBundlePromise,
     ]);
 
+    const otaStatus = otaBundleService.getStatus();
+    const otaBundleUpdated = Boolean(otaBundleRes?.ok && otaBundleRes?.updated);
+    const otaBundleId = otaBundleRes?.bundleId || otaStatus.bundleId || '';
+
     const checks: DiagnosticCheck[] = [
+      {
+        id: 'ota-bundle',
+        label: 'OTA Файли додатку (Live UI)',
+        ok: otaBundleService.isSupported() ? Boolean(otaBundleRes?.ok || otaStatus.hasOtaBundle) : true,
+        detail: !otaBundleService.isSupported()
+          ? 'Веб-режим'
+          : otaBundleUpdated
+            ? `Оновлено (${otaBundleRes?.changedFiles || 0} файлів)`
+            : otaBundleRes?.ok
+              ? 'Актуальні файли'
+              : otaStatus.hasOtaBundle
+                ? 'Локальний OTA-кеш'
+                : 'Вбудована версія',
+      },
       {
         id: 'ota',
         label: 'Cloudflare OTA Маніфест',
@@ -155,6 +180,8 @@ export const selfHealService = {
     return {
       repairedStorageCount,
       otaSynced: Boolean(manifest),
+      otaBundleUpdated,
+      otaBundleId,
       manifestVersion: manifest?.version || 1,
       healthyStreamsCount:
         Object.keys(manifest?.hlsNodes || {}).length + (manifest?.extraHlsChannels?.length || 0),
@@ -195,6 +222,8 @@ export const selfHealService = {
     this.inspectAndRepair().catch(() => {});
     // Silently pull latest OTA self-healing manifest (mirrors & verified streams) on boot
     remoteConfigService.syncNow(false).catch(() => {});
+    // Silently check & download OTA Web Bundle updates on boot
+    otaBundleService.initStartupAutoSync();
   },
 };
 

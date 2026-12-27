@@ -64,7 +64,24 @@ export const ShareModal: React.FC<ShareModalProps> = ({ media, isOpen, onClose }
     }, 120);
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' || e.key === 'Backspace' || e.keyCode === 27 || e.keyCode === 4) {
+      const active = document.activeElement as HTMLElement | null;
+      const isTyping =
+        !!active &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.tagName === 'SELECT' ||
+          active.isContentEditable);
+
+      if (e.key === 'Escape' || e.keyCode === 27) {
+        e.preventDefault();
+        e.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
+
+      if ((e.key === 'Backspace' || e.keyCode === 4) && !isTyping) {
+        e.preventDefault();
+        e.stopPropagation();
         onCloseRef.current();
       }
     };
@@ -216,8 +233,11 @@ export const ShareModal: React.FC<ShareModalProps> = ({ media, isOpen, onClose }
 
   return (
     <div 
+      data-modal-scope="true"
+      data-modal-backdrop="true"
       className="fixed inset-0 z-[150] flex items-center justify-center p-3 sm:p-5 bg-black/85 backdrop-blur-md animate-fadeIn select-none"
       onClick={(e) => {
+        e.stopPropagation();
         if (e.target === e.currentTarget) onClose();
       }}
     >
@@ -225,6 +245,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({ media, isOpen, onClose }
         ref={modalRef}
         role="dialog"
         aria-modal="true"
+        onClick={(e) => e.stopPropagation()}
         className="w-full max-w-xl bg-[#090d16] border border-slate-700/80 rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] text-slate-100"
       >
         {/* Header */}
