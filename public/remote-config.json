@@ -1,15 +1,15 @@
 {
-  "version": 12,
-  "updatedAt": 1798476005905,
+  "version": 13,
+  "updatedAt": 1798556468610,
   "updatedBy": "github-daily-self-heal",
   "strmfreeMirrors": [
     "https://strmfree.pk",
     "https://strmfree.st"
   ],
   "rezkaMirrors": [
-    "api.kinogram.best",
     "api.delivembd.ws",
     "api.embess.ws",
+    "api.kinogram.best",
     "api.namy.ws"
   ],
   "hlsNodes": {
@@ -50,23 +50,23 @@
     },
     {
       "id": "ota-hls-3",
+      "name": "A Sports (720p) (OTA Verified)",
+      "sport": "all",
+      "url": "https://live.msnetworks.net/a-sports/master.m3u8",
+      "quality": "1080p HD"
+    },
+    {
+      "id": "ota-hls-4",
       "name": "ACI Sport TV SD (1080p) (OTA Verified)",
       "sport": "f1",
       "url": "https://webstream.multistream.it/memfs/e2cb3629-c1a2-495b-b43a-9eb386f04ed8.m3u8",
       "quality": "1080p HD"
     },
     {
-      "id": "ota-hls-4",
+      "id": "ota-hls-5",
       "name": "Africa 24 Sport (1080p) (OTA Verified)",
       "sport": "all",
       "url": "https://africa24.vedge.infomaniak.com/livecast/ik:africa24sport/manifest.m3u8",
-      "quality": "1080p HD"
-    },
-    {
-      "id": "ota-hls-5",
-      "name": "Al Iraqia Sport (720p) (OTA Verified)",
-      "sport": "all",
-      "url": "https://imn-live.esite-lab.com/hls/iraqia-sports-1.m3u8",
       "quality": "1080p HD"
     },
     {
@@ -124,6 +124,6 @@
     "totalChecked": 27,
     "healthyCount": 24,
     "repairedCount": 0,
-    "lastProbeIso": "2026-12-28T16:40:05.905Z"
+    "lastProbeIso": "2026-12-29T15:01:08.610Z"
   }
 }
