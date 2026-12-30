@@ -1,14 +1,14 @@
 {
-  "version": 13,
-  "updatedAt": 1798556468610,
+  "version": 14,
+  "updatedAt": 1798640423913,
   "updatedBy": "github-daily-self-heal",
   "strmfreeMirrors": [
     "https://strmfree.pk",
     "https://strmfree.st"
   ],
   "rezkaMirrors": [
-    "api.delivembd.ws",
     "api.embess.ws",
+    "api.delivembd.ws",
     "api.kinogram.best",
     "api.namy.ws"
   ],
@@ -85,37 +85,37 @@
     },
     {
       "id": "ota-hls-8",
-      "name": "Astrahan.Ru Sport (720p) (OTA Verified)",
-      "sport": "all",
-      "url": "https://streaming.astrakhan.ru/astrakhanrusporthd/playlist.m3u8",
-      "quality": "1080p HD"
-    },
-    {
-      "id": "ota-hls-9",
       "name": "Bahrain Sports 1 (720p) [Not 24/7] (OTA Verified)",
       "sport": "all",
       "url": "https://5c7b683162943.streamlock.net/live/ngrp:sportsone_all/playlist.m3u8",
       "quality": "1080p HD"
     },
     {
-      "id": "ota-hls-10",
+      "id": "ota-hls-9",
       "name": "Bahrain Sports 2 (720p) [Not 24/7] (OTA Verified)",
       "sport": "all",
       "url": "https://5c7b683162943.streamlock.net/live/ngrp:bahrainsportstwo_all/playlist.m3u8",
       "quality": "1080p HD"
     },
     {
-      "id": "ota-hls-11",
+      "id": "ota-hls-10",
       "name": "beIN SPORTS XTRA (1080p) (OTA Verified)",
       "sport": "football",
       "url": "https://bein-xtra-bein.amagi.tv/playlist.m3u8",
       "quality": "1080p HD"
     },
     {
-      "id": "ota-hls-12",
+      "id": "ota-hls-11",
       "name": "beIN SPORTS XTRA en Espanol (1080p) (OTA Verified)",
       "sport": "football",
       "url": "https://dc1644a9jazgj.cloudfront.net/beIN_Sports_Xtra_Espanol.m3u8",
+      "quality": "1080p HD"
+    },
+    {
+      "id": "ota-hls-12",
+      "name": "Canal Showsport (720p) (OTA Verified)",
+      "sport": "all",
+      "url": "https://livestream.lumpentv.com.ar/hls/lumpen.m3u8",
       "quality": "1080p HD"
     }
   ],
@@ -124,6 +124,6 @@
     "totalChecked": 27,
     "healthyCount": 24,
     "repairedCount": 0,
-    "lastProbeIso": "2026-12-29T15:01:08.610Z"
+    "lastProbeIso": "2026-12-30T14:20:23.913Z"
   }
 }
