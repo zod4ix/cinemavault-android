@@ -87,6 +87,63 @@ const EXTRA_GENRE_TO_CINEMETA: Record<string, string> = {
   Мультфільм: 'Animation',
 };
 
+function extractFranchiseBaseTitle(rawTitle?: string): string {
+  if (!rawTitle) return '';
+  let t = rawTitle.split(/[:\-–(]/)[0].trim();
+  t = t
+    .replace(
+      /\s+(?:part|ч\.?|частина|chapter|vol\.?)\s*(?:\d+|one|two|three|four|five|six|i{1,3}|iv|v|vi{0,3})$/i,
+      ''
+    )
+    .replace(/\s+(?:\d+|i{1,3}|iv|v|vi{0,3})$/i, '')
+    .trim();
+  return t;
+}
+
+function isSequelOrFranchiseSibling(source: MediaItem, candidate: MediaItem): boolean {
+  const norm = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[^a-zа-яіїєґ0-9\s]/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const sBases = [
+    extractFranchiseBaseTitle(source.title),
+    extractFranchiseBaseTitle(source.originalTitle),
+  ]
+    .map(norm)
+    .filter((s) => s.length >= 4);
+
+  const cBases = [
+    extractFranchiseBaseTitle(candidate.title),
+    extractFranchiseBaseTitle(candidate.originalTitle),
+  ]
+    .map(norm)
+    .filter((s) => s.length >= 4);
+
+  if (sBases.length === 0 || cBases.length === 0) return false;
+
+  for (const sb of sBases) {
+    for (const cb of cBases) {
+      if (sb === cb) return true;
+      if (sb.length >= 5 && cb.startsWith(`${sb} `)) {
+        const rest = cb.slice(sb.length + 1);
+        if (/^(?:\d+|i{1,3}|iv|v|vi{0,3}|part|частина)\b/i.test(rest)) {
+          return true;
+        }
+      }
+      if (cb.length >= 5 && sb.startsWith(`${cb} `)) {
+        const rest = sb.slice(cb.length + 1);
+        if (/^(?:\d+|i{1,3}|iv|v|vi{0,3}|part|частина)\b/i.test(rest)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Calculates strict similarity score and clear match reason between source media and candidate.
  * Rejects unrelated items that share zero specific genres, cast, director, or franchise.
@@ -107,6 +164,13 @@ export function scoreSimilarity(
   let score = 0;
   let primaryReason: string | undefined;
   let hasRealAffinity = false;
+
+  // 0. Direct Sequel / Franchise Sibling (+260 pts — always shown first in chronological order)
+  if (isSequelOrFranchiseSibling(source, candidate)) {
+    score += 260;
+    hasRealAffinity = true;
+    primaryReason = 'Інша частина / Продовження';
+  }
 
   // 1. Director match (+70 pts)
   if (source.director && candidate.director) {
@@ -312,7 +376,16 @@ export async function getSimilarMedia(
         });
       }
     }
-    return scored.sort((a, b) => (b.similarityScore || 0) - (a.similarityScore || 0));
+    return scored.sort((a, b) => {
+      const aSeq = (a.similarityScore || 0) >= 250 ? 1 : 0;
+      const bSeq = (b.similarityScore || 0) >= 250 ? 1 : 0;
+      if (aSeq !== bSeq) return bSeq - aSeq;
+      if (aSeq === 1 && bSeq === 1) {
+        const yDiff = (a.year || 0) - (b.year || 0);
+        if (yDiff !== 0) return yDiff;
+      }
+      return (b.similarityScore || 0) - (a.similarityScore || 0);
+    });
   };
 
   let results = scoreCandidateList(Array.from(candidateMap.values()));
@@ -370,12 +443,16 @@ export async function getSimilarMedia(
       livePromises.push(searchImdbSuggestions(transliterateToEnglish(leadActor)).catch(() => []));
     }
 
-    // Franchise lookup by main title root
-    const titleRoot = (source.originalTitle || source.title || '')
-      .split(/[:\-–(]/)[0]
-      .trim();
-    if (titleRoot.length >= 4) {
-      livePromises.push(searchImdbSuggestions(transliterateToEnglish(titleRoot)).catch(() => []));
+    // Franchise / sequel lookup by base title (stripping sequel numbers & subtitles)
+    const baseEn = extractFranchiseBaseTitle(source.originalTitle || source.title);
+    const baseLocal = extractFranchiseBaseTitle(source.title);
+    if (baseEn.length >= 4) {
+      livePromises.push(searchImdbSuggestions(transliterateToEnglish(baseEn)).catch(() => []));
+    }
+    if (baseLocal.length >= 4 && baseLocal.toLowerCase() !== baseEn.toLowerCase()) {
+      livePromises.push(tmdbService.searchGlobal(baseLocal).catch(() => []));
+    } else if (baseEn.length >= 4) {
+      livePromises.push(tmdbService.searchGlobal(baseEn).catch(() => []));
     }
 
     const timeoutPromise = new Promise<MediaItem[][]>((resolve) =>
