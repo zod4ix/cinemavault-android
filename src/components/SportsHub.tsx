@@ -604,7 +604,19 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
           const existingUrls = new Set(prev.streams.map((s) => s.url));
           const fresh = srcNodes.filter((n) => !existingUrls.has(n.url));
           if (fresh.length === 0) return prev;
-          return { ...prev, streams: [...prev.streams, ...fresh] };
+
+          const cur = prev.streams[prev.activeIndex];
+          const isRealMatchStream =
+            cur &&
+            (cur.id.startsWith('sportsrc-') ||
+              cur.id.startsWith('sf-') ||
+              isStrmFreeEmbedUrl(cur.url));
+
+          return {
+            ...prev,
+            streams: [...fresh, ...prev.streams],
+            activeIndex: isRealMatchStream ? prev.activeIndex + fresh.length : 0,
+          };
         });
       });
     }
