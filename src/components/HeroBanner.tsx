@@ -129,15 +129,15 @@ export const HeroBanner: React.FC<HeroBannerProps> = ({
         onError={() =>
           setBgSrc(createPosterFallback(activeMedia.title, activeMedia.year, activeMedia.rating))
         }
-        className={`absolute inset-0 w-full h-full object-cover object-center transform filter brightness-90 transition-all duration-700 ease-out ${
-          isTransitioning ? 'scale-100 opacity-60' : 'scale-105 opacity-100'
+        className={`absolute inset-0 w-full h-full object-cover object-[center_25%] transform transition-all duration-700 ease-out ${
+          isTransitioning ? 'scale-100 opacity-70' : 'scale-100 opacity-100'
         }`}
       />
 
-      {/* Cinematic Gradient Overlays */}
-      <div className="absolute inset-0 bg-gradient-to-t from-[#07090e] via-[#07090e]/65 to-transparent" />
-      <div className="absolute inset-0 bg-gradient-to-r from-[#07090e] via-[#07090e]/80 to-transparent w-full lg:w-3/4" />
-      <div className="absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-[#07090e]/80 to-transparent pointer-events-none" />
+      {/* Cinematic Gradient Overlays (subtle so artwork stays bright & vivid) */}
+      <div className="absolute inset-0 bg-gradient-to-t from-[#07090e] via-[#07090e]/25 to-transparent" />
+      <div className="absolute inset-0 bg-gradient-to-r from-[#07090e]/90 via-[#07090e]/45 to-transparent w-full lg:w-1/2" />
+      <div className="absolute inset-x-0 top-0 h-14 bg-gradient-to-b from-[#07090e]/45 to-transparent pointer-events-none" />
 
       {/* Hero Content Container (Zero-overlap flex layout) */}
       <div className="relative w-full max-w-[1700px] mx-auto px-3.5 sm:px-6 lg:px-8 pt-16 sm:pt-24 pb-5 sm:pb-10 z-10 tv-safe-container">
