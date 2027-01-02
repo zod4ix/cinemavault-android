@@ -128,6 +128,16 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const channelsRowRef = useRef<HTMLDivElement>(null);
   const tabsRowRef = useRef<HTMLDivElement>(null);
+  const streamsRowRef = useRef<HTMLDivElement>(null);
+
+  const scrollStreamsRow = (dir: 'left' | 'right') => {
+    if (!streamsRowRef.current) return;
+    const step = Math.max(180, Math.round(streamsRowRef.current.clientWidth * 0.6));
+    streamsRowRef.current.scrollBy({
+      left: dir === 'left' ? -step : step,
+      behavior: 'smooth',
+    });
+  };
 
   // Load & auto-refresh live events every 60 seconds (localized silent updates)
   const loadSportsData = async (force = false, isSilent = false) => {
@@ -636,10 +646,18 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
             setProviderPauseWarning(null);
           }
 
+          // When SportSRC provides real live streams, drop unverified StreamFree guessed slots
+          // and keep at most 2 fallback channels so the bar stays clean & working
+          const cleanedPrev = prev.streams.filter((s) => !isStrmFreeEmbedUrl(s.url));
+          const limitedBackups = cleanedPrev.slice(0, 2);
+          const merged = [...fresh.slice(0, 4), ...limitedBackups];
+
           return {
             ...prev,
-            streams: [...fresh, ...prev.streams],
-            activeIndex: isRealMatchStream ? prev.activeIndex + fresh.length : 0,
+            streams: merged,
+            activeIndex: isRealMatchStream && cur
+              ? Math.max(0, merged.findIndex((s) => s.id === cur.id))
+              : 0,
           };
         });
       });
@@ -1614,39 +1632,67 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
               </div>
             )}
 
-            {/* Stream Nodes Carousel Bar (Потік A / B / C / D / E) */}
-            <div
-              data-nav-row="sports-player-streams"
-              className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5"
-            >
-              <span className="text-[10px] font-bold text-emerald-400 uppercase flex items-center gap-1 shrink-0 mr-1">
+            {/* Stream Nodes Carousel Bar with Windows Mouse/Arrow Scroll Buttons */}
+            <div className="flex items-center gap-1.5">
+              <span className="text-[10px] font-bold text-emerald-400 uppercase flex items-center gap-1 shrink-0 mr-0.5">
                 <Sparkles className="w-3 h-3" /> Вільні потоки:
               </span>
-              {activePlayback.streams.map((node, idx) => {
-                const isCur = idx === activePlayback.activeIndex;
-                return (
-                  <button
-                    key={node.id}
-                    onClick={() => {
-                      failedIndicesRef.current.clear();
-                      setIframeLoading(true);
-                      setActivePlayback((prev) => (prev ? { ...prev, activeIndex: idx } : null));
-                    }}
-                    tabIndex={0}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap flex items-center gap-1.5 border transition-all shrink-0 tv-btn-focus focus:outline-none ${
-                      isCur
-                        ? 'bg-emerald-600 text-white border-emerald-400 shadow-md shadow-emerald-600/30'
-                        : 'bg-white/5 text-slate-300 border-white/10 hover:bg-white/15 hover:text-white'
-                    }`}
-                  >
-                    {isCur && <CheckCircle2 className="w-3.5 h-3.5 text-white shrink-0" />}
-                    <span>{node.name}</span>
-                    <span className="px-1.5 py-0.2 rounded text-[10px] bg-black/30 text-amber-300">
-                      {node.quality}
-                    </span>
-                  </button>
-                );
-              })}
+              <button
+                type="button"
+                data-dpad-skip="true"
+                onClick={() => scrollStreamsRow('left')}
+                aria-label="Прокрутити потоки вліво"
+                className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-slate-300 hover:text-white border border-white/10 shrink-0 transition-colors"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <div
+                ref={streamsRowRef}
+                data-nav-row="sports-player-streams"
+                onWheel={(e) => {
+                  if (streamsRowRef.current && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                    streamsRowRef.current.scrollLeft += e.deltaY;
+                  }
+                }}
+                className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-0.5 flex-1 min-w-0"
+              >
+                {activePlayback.streams.map((node, idx) => {
+                  const isCur = idx === activePlayback.activeIndex;
+                  return (
+                    <button
+                      key={node.id}
+                      onClick={() => {
+                        failedIndicesRef.current.clear();
+                        setPausedStreamKey(null);
+                        setProviderPauseWarning(null);
+                        setIframeLoading(true);
+                        setActivePlayback((prev) => (prev ? { ...prev, activeIndex: idx } : null));
+                      }}
+                      tabIndex={0}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap flex items-center gap-1.5 border transition-all shrink-0 tv-btn-focus focus:outline-none ${
+                        isCur
+                          ? 'bg-emerald-600 text-white border-emerald-400 shadow-md shadow-emerald-600/30'
+                          : 'bg-white/5 text-slate-300 border-white/10 hover:bg-white/15 hover:text-white'
+                      }`}
+                    >
+                      {isCur && <CheckCircle2 className="w-3.5 h-3.5 text-white shrink-0" />}
+                      <span>{node.name}</span>
+                      <span className="px-1.5 py-0.2 rounded text-[10px] bg-black/30 text-amber-300">
+                        {node.quality}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+              <button
+                type="button"
+                data-dpad-skip="true"
+                onClick={() => scrollStreamsRow('right')}
+                aria-label="Прокрутити потоки вправо"
+                className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-slate-300 hover:text-white border border-white/10 shrink-0 transition-colors"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
 
