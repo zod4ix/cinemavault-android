@@ -284,27 +284,11 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
     resolveStrmFreeLiveStream(rawKey).then((resolved) => {
       if (cancelled) return;
       if (!resolved) {
-        // Stream is not live yet (sources: []): warn user honestly, start 30s auto-recovery poll, and jump to best backup!
+        // Keep user on Stream A (do not auto-jump to Потік D / 24/7 channels) and let user switch manually if desired
         setPausedStreamKey(rawKey);
         setProviderPauseWarning(
-          'Провайдер трансляції тимчасово на паузі (джерело ще не подало відеопотік). Автосканер перевіряє відновлення кожні 30 сек — а поки ввімкнено резервний потік.'
+          'Провайдер Потоку A ще не подав прямий HLS (або трансляція завантажується через плеєр). За потреби ви можете перемкнутися на Потік B / C / D вручну.'
         );
-        setActivePlayback((prev) => {
-          if (!prev) return null;
-          const sportSrcIdx = prev.streams.findIndex((s) => s.id.startsWith('sportsrc-'));
-          const hlsIdx = prev.streams.findIndex((s) => s.mode === 'hls');
-          const targetIdx = sportSrcIdx >= 0 ? sportSrcIdx : hlsIdx;
-          if (targetIdx >= 0 && targetIdx !== prev.activeIndex) {
-            setStreamHuntingMsg(
-              sportSrcIdx >= 0
-                ? 'Основний сервер на паузі → Активовано резерв SportSRC HD!'
-                : 'Сервер матчу на паузі → Активовано живий Cloud HLS 1080p'
-            );
-            setTimeout(() => setStreamHuntingMsg(null), 3500);
-            return { ...prev, activeIndex: targetIdx };
-          }
-          return prev;
-        });
         return;
       }
       setPausedStreamKey(null);
