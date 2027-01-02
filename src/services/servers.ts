@@ -853,14 +853,13 @@ export function hierarchyTierForLanguage(
     return 5;
   }
 
-  // Default: 'uk' (UA/Multi -> UAFix/UAKino -> HDRezka -> stable global streams)
-  if (id === 'kinobox-multi') return 0;
-  if (isUa) return 1;
-  if (id === 'rezka-kinogram' || id === 'rezka-namy') return 2;
-  if (isRezka) return 3;
-  if (s.langs?.includes('UA')) return 4;
-  if (isEn) return 5;
-  return 6;
+  // Default: 'uk' (HDRezka #1..#4 -> UAKino -> stable global streams)
+  if (id === 'rezka-kinogram' || id === 'rezka-namy') return 0;
+  if (isRezka) return 1;
+  if (isUa) return 2;
+  if (s.langs?.includes('UA')) return 3;
+  if (isEn) return 4;
+  return 5;
 }
 
 export function buildServers(
@@ -899,12 +898,8 @@ export function buildServers(
     }
   };
 
-  // 1. Primary server: UA/Multi Universal Balancer for 'uk', HDRezka Auto for 'ru'
-  if (appLanguage === 'ru') {
-    pushProvider('rezka-kinogram');
-  } else {
-    pushProvider('kinobox-multi');
-  }
+  // 1. Unified Smart HDRezka Auto server (races all 4 CDN mirrors automatically under the hood!)
+  pushProvider('rezka-kinogram');
 
   // 2. UAFix (Ukrainian dubbing priority) & 3. UAKino / Ashdi VIP
   const uafix = getCachedUafixServer(media, ctx.s, ctx.e);
@@ -920,11 +915,6 @@ export function buildServers(
     });
   } else {
     pushProvider('ua-ashdi');
-  }
-
-  // 4. Unified Smart HDRezka Auto server (races all 4 CDN mirrors automatically under the hood!)
-  if (appLanguage !== 'ru') {
-    pushProvider('rezka-kinogram');
   }
 
   // 2b. Direct live Voidboost / Alloha / Kodik URLs resolved from Kinobox API
