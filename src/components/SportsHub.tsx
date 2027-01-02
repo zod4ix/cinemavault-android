@@ -254,6 +254,10 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
     const nextNode = activePlayback.streams[nextIdx];
     setHlsUseProxy(false);
     setIframeLoading(true);
+    if (isManual) {
+      setPausedStreamKey(null);
+      setProviderPauseWarning(null);
+    }
     setActivePlayback((prev) => (prev ? { ...prev, activeIndex: nextIdx } : null));
     setStreamHuntingMsg(
       reason
@@ -626,6 +630,11 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
             (cur.id.startsWith('sportsrc-') ||
               cur.id.startsWith('sf-') ||
               isStrmFreeEmbedUrl(cur.url));
+
+          if (!isRealMatchStream) {
+            setPausedStreamKey(null);
+            setProviderPauseWarning(null);
+          }
 
           return {
             ...prev,

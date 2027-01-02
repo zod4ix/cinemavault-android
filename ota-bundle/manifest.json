@@ -1,7 +1,7 @@
 {
-  "bundleId": "3.9.1-20270102-1228-3567076b1e35",
+  "bundleId": "3.9.1-20270102-1235-dd2d1206edbc",
   "appVersion": "3.9.1",
-  "createdAt": "2027-01-02T12:28:16.563Z",
+  "createdAt": "2027-01-02T12:35:37.186Z",
   "changelog": [
     "Додано SVG-прапорці (Україна / Британія) у перемикачі мов, щоб на Windows не відображалися літери UA / GB",
     "У Спорті заборонено автоперемикання з Потоку A на фонові 24/7 канали (FIFA+, Golazo тощо) при збої або затримці завантаження",
@@ -19,14 +19,14 @@
   ],
   "files": [
     {
+      "path": "assets/index-DfbCrJCY.js",
+      "sha256": "b619bbab450bf4e803f9ae3a93c1f25b4979d7c1b766248491e684b058b50595",
+      "size": 1607711
+    },
+    {
       "path": "assets/index-TAPE8wBk.css",
       "sha256": "bb7e077102008785b6ffccb4c2c1149da30d084f9f1206484a0d1ae1706b92e4",
       "size": 109564
-    },
-    {
-      "path": "assets/index-w5c_alPV.js",
-      "sha256": "609e1c9a08b3655efceec2af69b288f6fb3d7934fec7de8cf2f99304b288e820",
-      "size": 1607666
     },
     {
       "path": "cinemavault-logo.png",
@@ -50,7 +50,7 @@
     },
     {
       "path": "index.html",
-      "sha256": "310238423749800ced82c579dfb77777ce7c0b9c506ac1e7450d6f59c7c4ea43",
+      "sha256": "221792b912cfd3943a203bd109f92a0472cf1b2711812699c1363fad4854ca8a",
       "size": 1385
     },
     {
