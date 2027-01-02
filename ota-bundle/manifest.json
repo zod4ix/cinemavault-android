@@ -1,7 +1,7 @@
 {
-  "bundleId": "3.9.1-20270102-0308-409b92c47867",
+  "bundleId": "3.9.1-20270102-0320-dafcd843425d",
   "appVersion": "3.9.1",
-  "createdAt": "2027-01-02T03:08:57.536Z",
+  "createdAt": "2027-01-02T03:20:19.244Z",
   "changelog": [
     "Фільтрація зайвих фільмів у фільмографії актора (виключено рольові слова з IMDb knownFor та незбіги за cast)",
     "Точне зіставлення фото акторів з іменами (перевірка імені в IMDb, TVMaze та Wikidata Q5)",
@@ -52,8 +52,8 @@
     },
     {
       "path": "remote-config.json",
-      "sha256": "4a6150f9b345da8ac8b9ab7f903d3ca1a6436fbf71163c8f1386b420c9329b41",
-      "size": 5406
+      "sha256": "abf160364ab89626231c5cf2f17ecfc8034195bd0b378c4c22d4609eb446b614",
+      "size": 5332
     },
     {
       "path": "youtube-banner-2048x1152.png",
