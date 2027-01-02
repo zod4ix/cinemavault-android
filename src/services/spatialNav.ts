@@ -328,7 +328,8 @@ export function initSpatialNavigation(): () => void {
   const handleGlobalClickCapture = (e: MouseEvent) => {
     const now = Date.now();
     const target = e.target as HTMLElement | null;
-    const interactive = target?.closest<HTMLElement>(FOCUSABLE_SELECTOR) || target;
+    const focusable = target?.closest<HTMLElement>(FOCUSABLE_SELECTOR) || null;
+    const interactive = focusable || target;
 
     if (
       interactive &&
@@ -343,15 +344,20 @@ export function initSpatialNavigation(): () => void {
 
     lastNativeClickTime = now;
     lastClickedElement = interactive || null;
-    if (interactive && interactive instanceof HTMLElement) {
-      highlightFocusableElement(interactive);
+    if (focusable) {
+      highlightFocusableElement(focusable);
     }
   };
 
   const handleGlobalFocusIn = (e: FocusEvent) => {
     const target = e.target as HTMLElement | null;
     if (target && target !== document.body && target.tagName !== 'IFRAME') {
-      highlightFocusableElement(target);
+      const focusable = target.matches(FOCUSABLE_SELECTOR)
+        ? target
+        : target.closest<HTMLElement>(FOCUSABLE_SELECTOR);
+      if (focusable) {
+        highlightFocusableElement(focusable);
+      }
     }
   };
 
@@ -879,8 +885,8 @@ export function initSpatialNavigation(): () => void {
       return 'iframe';
     }
 
-    const interactive =
-      target.closest<HTMLElement>(FOCUSABLE_SELECTOR) || target;
+    const focusable = target.closest<HTMLElement>(FOCUSABLE_SELECTOR);
+    const interactive = focusable || target;
 
     // Handle seekbar click at exact horizontal position
     if (interactive.getAttribute('data-player-seekbar') === 'true') {
@@ -899,8 +905,10 @@ export function initSpatialNavigation(): () => void {
       }
     }
 
-    // Dispatch click with exact clientX/clientY coordinates (for progress bars, sliders & buttons)
-    highlightFocusableElement(interactive);
+    // Dispatch click with exact clientX/clientY coordinates (only highlight actual focusable controls)
+    if (focusable) {
+      highlightFocusableElement(focusable);
+    }
 
     if (interactive.tagName === 'INPUT' || interactive.tagName === 'TEXTAREA') {
       (interactive as HTMLInputElement).readOnly = false;
