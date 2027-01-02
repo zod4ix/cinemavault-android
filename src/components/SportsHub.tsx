@@ -225,12 +225,31 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
     let nextIdx = -1;
     for (let step = 1; step < activePlayback.streams.length; step++) {
       const candIdx = (activePlayback.activeIndex + step) % activePlayback.streams.length;
+      const cand = activePlayback.streams[candIdx];
+      const isMatchSpecific =
+        cand &&
+        (cand.id.startsWith('sportsrc-') ||
+          cand.id.startsWith('sf-') ||
+          isStrmFreeEmbedUrl(cand.url));
+      // On automatic fallback, NEVER jump onto generic 24/7 channels (FIFA+, Golazo, Highlights)
+      if (!isManual && !isMatchSpecific) continue;
       if (isManual || !failedIndicesRef.current.has(candIdx)) {
         nextIdx = candIdx;
         break;
       }
     }
-    if (nextIdx === -1) return;
+    if (nextIdx === -1) {
+      if (!isManual) {
+        setIframeLoading(false);
+        setStreamHuntingMsg(
+          reason
+            ? `${reason} — оберіть інший потік вручну або натисніть «Ретрай»`
+            : 'Потік недоступний — оберіть інший потік вручну'
+        );
+        setTimeout(() => setStreamHuntingMsg(null), 4000);
+      }
+      return;
+    }
 
     const nextNode = activePlayback.streams[nextIdx];
     setHlsUseProxy(false);
@@ -260,15 +279,11 @@ export const SportsHub: React.FC<SportsHubProps> = ({ onBackHome }) => {
     return () => window.removeEventListener('message', handleMessage);
   }, [activePlayback]);
 
-  // Connection watchdog: if an embed stream hangs on loading for >7s, auto-switch to next working slot!
+  // Connection watchdog: clear loading spinner after 7s without kicking user off Потік A
   useEffect(() => {
     if (!activePlayback || !activeNode || !iframeLoading || activeNode.mode !== 'embed') return;
     const timer = setTimeout(() => {
-      if (activePlayback.streams.length > 1) {
-        switchToNextStreamNode('Потік не відповідає');
-      } else {
-        setIframeLoading(false);
-      }
+      setIframeLoading(false);
     }, 7000);
     return () => clearTimeout(timer);
   }, [activePlayback?.id, activeNode?.id, activeNode?.mode, iframeLoading]);

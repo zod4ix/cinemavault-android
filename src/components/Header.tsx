@@ -32,6 +32,30 @@ import {
   transcribeAudioWithAi,
 } from '../services/aiSearch';
 
+const FlagIcon: React.FC<{ code: string; className?: string }> = ({ code, className = 'w-4 h-3' }) => {
+  const low = code.toLowerCase();
+  if (low.startsWith('uk')) {
+    return (
+      <svg viewBox="0 0 24 16" className={`${className} rounded-[2px] shrink-0 shadow-sm`} aria-hidden="true">
+        <rect width="24" height="8" y="0" fill="#005BBB" />
+        <rect width="24" height="8" y="8" fill="#FFD500" />
+      </svg>
+    );
+  }
+  if (low.startsWith('en')) {
+    return (
+      <svg viewBox="0 0 24 16" className={`${className} rounded-[2px] shrink-0 shadow-sm`} aria-hidden="true">
+        <rect width="24" height="16" fill="#012169" />
+        <path d="M0,0 L24,16 M24,0 L0,16" stroke="#FFFFFF" strokeWidth="3.2" />
+        <path d="M0,0 L24,16 M24,0 L0,16" stroke="#C8102E" strokeWidth="1.6" />
+        <path d="M12,0 V16 M0,8 H24" stroke="#FFFFFF" strokeWidth="5" />
+        <path d="M12,0 V16 M0,8 H24" stroke="#C8102E" strokeWidth="3" />
+      </svg>
+    );
+  }
+  return <span className="text-sm leading-none" aria-hidden="true">🌐</span>;
+};
+
 interface HeaderProps {
   searchQuery: string;
   onSearchChange: (query: string) => void;
@@ -784,22 +808,23 @@ export const Header: React.FC<HeaderProps> = ({
                   )}
                   {(
                     [
-                      { code: 'uk-UA', label: '🇺🇦 УКР' },
-                      { code: 'en-US', label: '🇬🇧 ENG' },
-                      { code: 'ru-RU', label: '🌐 РУС' },
+                      { code: 'uk-UA', label: 'УКР' },
+                      { code: 'en-US', label: 'ENG' },
+                      { code: 'ru-RU', label: 'РУС' },
                     ] as const
                   ).map((vl) => (
                     <button
                       key={vl.code}
                       type="button"
                       onClick={() => handleVoiceLangChange(vl.code)}
-                      className={`px-2 py-0.5 rounded-lg text-[10px] font-bold transition-colors ${
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold transition-colors ${
                         voiceLang === vl.code
                           ? 'bg-red-600 text-white'
                           : 'bg-white/10 text-slate-300 hover:bg-white/20'
                       }`}
                     >
-                      {vl.label}
+                      <FlagIcon code={vl.code} className="w-3.5 h-2.5" />
+                      <span>{vl.label}</span>
                     </button>
                   ))}
                   {voiceError && getAndroidBridge()?.openAppPermissionSettings && (
@@ -858,7 +883,7 @@ export const Header: React.FC<HeaderProps> = ({
                 className="flex items-center gap-0.5 sm:gap-1 px-1.5 sm:px-2.5 py-1.5 sm:py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-slate-200 transition-colors tv-btn-focus focus:outline-none"
                 title={t('changeLanguage')}
               >
-                <span className="text-sm leading-none">{currentLang.flag}</span>
+                <FlagIcon code={currentLang.code} className="w-4 h-3" />
                 <span className="hidden sm:inline font-bold uppercase">{currentLang.code}</span>
                 <ChevronDown className="w-3 h-3 text-slate-400" />
               </button>
@@ -879,7 +904,7 @@ export const Header: React.FC<HeaderProps> = ({
                           : 'text-slate-300 hover:bg-white/10 hover:text-white'
                       }`}
                     >
-                      <span className="text-base">{lang.flag}</span>
+                      <FlagIcon code={lang.code} className="w-4 h-3" />
                       <span>{lang.name}</span>
                     </button>
                   ))}
