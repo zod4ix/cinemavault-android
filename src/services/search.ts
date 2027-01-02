@@ -521,7 +521,7 @@ export async function resolveAiSuggestionsToMedia(
       genres: [sug.mediaType === 'tv' ? 'Серіал' : sug.mediaType === 'cartoon' ? 'Мультфільм' : 'Драма'],
       duration: sug.mediaType === 'tv' ? 45 : 115,
       quality: '1080p Ultra',
-      hasUkrainianAudio: true,
+      hasUkrainianAudio: false,
     };
     dynamicItemsCache.set(fallbackId, fallbackMedia);
     return { suggestion: sug, media: fallbackMedia };

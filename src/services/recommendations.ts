@@ -353,7 +353,7 @@ export async function getSimilarMedia(
               mediaType: 'anime',
               genres: ['Аніме', ...specGenres.slice(0, 2)],
               quality: '1080p Ultra',
-              hasUkrainianAudio: true,
+              hasUkrainianAudio: false,
             }));
           })
           .catch(() => [])

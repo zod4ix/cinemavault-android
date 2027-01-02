@@ -146,8 +146,8 @@ async function fetchItunesRss(url: string): Promise<MediaItem[]> {
         voteCount: 2800,
         mediaType: 'movie',
         genres: [cleanGenre, 'Новинки'],
-        quality: year >= 2024 ? '4K HDR' : '1080p Ultra',
-        hasUkrainianAudio: true,
+        quality: '1080p',
+        hasUkrainianAudio: false,
       };
 
       items.push(item);

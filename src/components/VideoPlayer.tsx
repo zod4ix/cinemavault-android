@@ -2424,7 +2424,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
 
   const getCurrentQualityLabel = () => {
     if (preferredQuality === 'auto') return '⚡ Авто';
-    if (preferredQuality === '4K') return '💎 4K HDR';
+    if (preferredQuality === '4K') return '💎 Макс. якість';
     if (preferredQuality === '1080p') return '📺 1080p FHD';
     if (preferredQuality === '720p') return '⚡ 720p HD';
     return '📱 480p SD';
@@ -3217,7 +3217,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
                       },
                       {
                         q: '4K' as const,
-                        label: '💎 4K Ultra HD (2160p HDR)',
+                        label: '💎 Максимальна можлива (1080p / 4K)',
                         desc: 'Максимальна чіткість для Smart TV та проєкторів',
                       },
                       {

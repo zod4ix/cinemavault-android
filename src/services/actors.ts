@@ -543,8 +543,8 @@ export async function fetchActorFilmography(actorName: string): Promise<{
               mediaType: 'tv',
               genres: ['Серіал', 'Драма'],
               duration: show.averageRuntime || 45,
-              quality: year >= 2020 ? '4K HDR' : '1080p Ultra',
-              hasUkrainianAudio: true,
+              quality: '1080p',
+              hasUkrainianAudio: false,
               cast: [cleanName],
             };
             dynamicItemsCache.set(item.id.toString(), item);
@@ -603,8 +603,8 @@ export async function fetchActorFilmography(actorName: string): Promise<{
             voteCount: 1500,
             mediaType: 'movie',
             genres: ['Кіно', 'Драма'],
-            quality: year >= 2020 ? '4K HDR' : '1080p Ultra',
-            hasUkrainianAudio: true,
+            quality: '1080p',
+            hasUkrainianAudio: false,
             cast: [cleanName],
           };
           dynamicItemsCache.set(item.id.toString(), item);

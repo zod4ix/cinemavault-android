@@ -87,7 +87,7 @@ export function metaToItem(meta: any, typeHint: CinemetaType): MediaItem | null 
     mediaType,
     genres: genres.length > 0 ? genres : [isSeriesType ? 'Серіал' : 'Кіно'],
     duration: Number.isFinite(runtimeMin as number) ? runtimeMin : undefined,
-    quality: year >= 2020 ? '4K HDR' : '1080p Ultra',
+    quality: '1080p',
     hasUkrainianAudio: false,
     seasonsCount: undefined,
     cast: Array.isArray(meta.cast) ? meta.cast.slice(0, 8) : undefined,

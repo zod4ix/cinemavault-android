@@ -297,7 +297,7 @@ export const DeviceSettingsModal: React.FC<DeviceSettingsModalProps> = ({ isOpen
               {(
                 [
                   { id: 'auto', label: '⚡ Авто (Макс.)' },
-                  { id: '4K', label: '💎 4K HDR' },
+                  { id: '4K', label: '💎 Макс. якість' },
                   { id: '1080p', label: '📺 1080p FHD' },
                   { id: '720p', label: '⚡ 720p HD' },
                   { id: '480p', label: '📱 480p SD' },
