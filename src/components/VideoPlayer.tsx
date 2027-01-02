@@ -249,9 +249,20 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     []
   );
 
-  // Live P2P Torrents
+  // Live P2P Torrents & TorrServer integration
   const [torrentStreams, setTorrentStreams] = useState<TorrentItem[]>([]);
   const [currentMagnet, setCurrentMagnet] = useState<string>(initialMagnet || '');
+  const [torrServerUrl, setTorrServerUrl] = useState<string>(() => {
+    try {
+      return localStorage.getItem('cinemavault_torrserver_url') || 'http://127.0.0.1:8090';
+    } catch {
+      return 'http://127.0.0.1:8090';
+    }
+  });
+  const [torrServerChecking, setTorrServerChecking] = useState<boolean>(false);
+  const [torrServerStreamUrl, setTorrServerStreamUrl] = useState<string | null>(null);
+  const [torrServerError, setTorrServerError] = useState<string | null>(null);
+  const [magnetCopied, setMagnetCopied] = useState<boolean>(false);
 
   const failedServerIdsRef = useRef<Set<string>>(new Set());
   const [osdMessage, setOsdMessage] = useState<string | null>(null);
@@ -836,54 +847,86 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     }
   }, [effectiveEmbedUrl, activeServer?.id, language, isSeries, activeSeason, activeEpisode, sendIframeCommand]);
 
-  // In-App Webtor P2P Torrent Streaming Engine
+  // Connect to local/LAN TorrServer (MatriX) for direct P2P torrent streaming
+  const connectTorrServer = useCallback(
+    async (magnet: string, serverBaseUrl: string) => {
+      const cleanBase = serverBaseUrl.trim().replace(/\/+$/, '');
+      if (!magnet || !cleanBase) return;
+      try {
+        localStorage.setItem('cinemavault_torrserver_url', cleanBase);
+      } catch {}
+
+      setTorrServerChecking(true);
+      setTorrServerError(null);
+      setTorrServerStreamUrl(null);
+
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3000);
+        const echoRes = await fetch(`${cleanBase}/echo`, { signal: controller.signal });
+        clearTimeout(timer);
+        if (!echoRes.ok) throw new Error(`HTTP ${echoRes.status}`);
+
+        // Add torrent to TorrServer and pick largest video file index if available
+        let fileIndex = 1;
+        try {
+          const addRes = await fetch(`${cleanBase}/torrents`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'add',
+              link: magnet,
+              title: title || 'CinemaVault Torrent',
+              save_to_db: false,
+            }),
+          });
+          if (addRes.ok) {
+            const info = await addRes.json();
+            const files: any[] = Array.isArray(info?.file_stats) ? info.file_stats : [];
+            const videoFiles = files.filter((f) =>
+              /\.(mp4|mkv|avi|mov|webm|m4v|ts)$/i.test(String(f?.path || ''))
+            );
+            const best = (videoFiles.length ? videoFiles : files).sort(
+              (a, b) => (Number(b?.length) || 0) - (Number(a?.length) || 0)
+            )[0];
+            if (best && typeof best.id === 'number') {
+              fileIndex = best.id;
+            }
+          }
+        } catch {
+          // fallback to index 1
+        }
+
+        const streamUrl = `${cleanBase}/stream/video.mkv?link=${encodeURIComponent(
+          magnet
+        )}&index=${fileIndex}&play`;
+        setTorrServerStreamUrl(streamUrl);
+        setIframeLoading(false);
+      } catch {
+        setTorrServerError(
+          `TorrServer не знайдено на ${cleanBase}. Запустіть TorrServer або відкрийте magnet у зовнішньому клієнті.`
+        );
+        setIframeLoading(false);
+      } finally {
+        setTorrServerChecking(false);
+      }
+    },
+    [title]
+  );
+
+  // Auto-probe TorrServer whenever a torrent server is selected
   useEffect(() => {
-    if (!activeServer || activeServer.mode !== 'torrent') return;
+    if (!activeServer || activeServer.mode !== 'torrent') {
+      setTorrServerStreamUrl(null);
+      setTorrServerError(null);
+      return;
+    }
     const magnet = activeServer.magnet || activeServer.url || currentMagnet;
     if (!magnet) return;
 
     setCurrentMagnet(magnet);
-    setIframeLoading(true);
-
-    const target = document.getElementById('webtor-torrent-target');
-    if (!target) return;
-    target.innerHTML = '';
-
-    const initWebtor = () => {
-      const win = window as any;
-      win.webtor = win.webtor || [];
-      win.webtor.push({
-        id: 'webtor-torrent-target',
-        magnet,
-        width: '100%',
-        height: '100%',
-        controls: true,
-        title: title,
-        poster: media.backdropPath || media.posterPath,
-        imdbId: media.imdbId,
-        lang: language,
-        header: true,
-        on: (e: any) => {
-          if (e.name === 'inited' || e.name === 'play_clicked' || e.name === 'player status') {
-            setIframeLoading(false);
-          }
-        },
-      });
-    };
-
-    if ((window as any).webtor) {
-      initWebtor();
-    } else {
-      const script = document.createElement('script');
-      script.src = 'https://cdn.jsdelivr.net/npm/@webtor/embed-sdk-js/dist/index.min.js';
-      script.async = true;
-      script.onload = () => initWebtor();
-      document.body.appendChild(script);
-    }
-
-    return () => {
-      if (target) target.innerHTML = '';
-    };
+    setMagnetCopied(false);
+    connectTorrServer(magnet, torrServerUrl);
   }, [activeServer?.id, activeServer?.mode, activeServer?.magnet, activeServer?.url]);
 
   const switchToNextServer = () => {
@@ -3816,35 +3859,112 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           </div>
         )}
 
-        {/* 1. TORRENT STREAMING VIEWPORT */}
+        {/* 1. TORRENT STREAMING VIEWPORT (TorrServer + Magnet Launcher) */}
         {activeServer?.mode === 'torrent' ? (
-          <div className="relative w-full h-full flex items-center justify-center bg-black">
-            {iframeLoading && (
-              <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[#05070c] z-10">
-                <div className="w-12 h-12 rounded-full border-4 border-purple-600/30 border-t-purple-600 animate-spin" />
-                <p className="text-xs text-slate-300 font-medium">
-                  Підключення до P2P-роздачі{' '}
-                  <span className="text-purple-400 font-bold">{activeServer.name}</span>...
+          <div className="relative w-full h-full flex items-center justify-center bg-[#05070c]">
+            {torrServerStreamUrl ? (
+              <div className="relative w-full h-full bg-black">
+                <video
+                  key={torrServerStreamUrl}
+                  src={torrServerStreamUrl}
+                  controls
+                  autoPlay
+                  playsInline
+                  className="w-full h-full object-contain bg-black"
+                  onError={() => {
+                    setTorrServerStreamUrl(null);
+                    setTorrServerError(
+                      'Не вдалося відтворити потік із TorrServer у браузері (спробуйте відкрити у зовнішньому плеєрі або оберіть іншу роздачу).'
+                    );
+                  }}
+                />
+              </div>
+            ) : torrServerChecking ? (
+              <div className="flex flex-col items-center justify-center gap-3 px-6 text-center">
+                <div className="w-12 h-12 rounded-full border-4 border-purple-600/30 border-t-purple-500 animate-spin" />
+                <p className="text-xs sm:text-sm text-slate-200 font-semibold">
+                  Підключення до TorrServer ({torrServerUrl})...
                 </p>
-                <p className="text-[11px] text-slate-500 px-6 text-center pt-1">
-                  Буферизація відеопотоку безпосередньо з мережі торент-пірів.
+                <p className="text-[11px] text-slate-400 max-w-md truncate">
+                  {activeServer.name}
                 </p>
-                <div className="flex items-center gap-2 pt-2">
+              </div>
+            ) : (
+              <div className="w-full max-w-lg mx-4 p-5 sm:p-6 rounded-2xl bg-[#0d111d] border border-purple-500/30 shadow-2xl space-y-4">
+                <div className="space-y-1">
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-purple-500/15 border border-purple-500/30 text-purple-300 text-[10px] font-extrabold uppercase tracking-wider">
+                    🧲 Торрент-роздача (TorrServer / Magnet)
+                  </div>
+                  <h3 className="text-sm sm:text-base font-extrabold text-white line-clamp-2">
+                    {activeServer.name}
+                  </h3>
+                  {torrServerError && (
+                    <p className="text-xs text-amber-300/90 leading-relaxed">
+                      {torrServerError}
+                    </p>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-bold text-slate-400 block">
+                    Адреса локального або мережевого TorrServer:
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={torrServerUrl}
+                      onChange={(e) => setTorrServerUrl(e.target.value)}
+                      placeholder="http://127.0.0.1:8090"
+                      className="flex-1 px-3 py-2 rounded-xl bg-black/50 border border-white/15 text-xs text-white focus:outline-none focus:border-purple-400"
+                    />
+                    <button
+                      type="button"
+                      tabIndex={0}
+                      onClick={() => {
+                        const m = activeServer.magnet || activeServer.url || currentMagnet;
+                        if (m) connectTorrServer(m, torrServerUrl);
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-extrabold shrink-0 transition-all tv-btn-focus focus:outline-none"
+                    >
+                      ▶ Запустити
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                  <a
+                    href={activeServer.magnet || activeServer.url || currentMagnet}
+                    tabIndex={0}
+                    className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold border border-white/15 text-center transition-all tv-btn-focus focus:outline-none"
+                  >
+                    🧲 Відкрити в клієнті
+                  </a>
                   <button
                     type="button"
-                    onClick={switchToNextServer}
                     tabIndex={0}
-                    className="px-4 py-2 rounded-xl bg-white/10 hover:bg-red-600 text-white text-xs font-bold border border-white/15 transition-all tv-btn-focus focus:outline-none"
+                    onClick={() => {
+                      const m = activeServer.magnet || activeServer.url || currentMagnet;
+                      if (!m) return;
+                      navigator.clipboard?.writeText(m).catch(() => {});
+                      setMagnetCopied(true);
+                      showOsd('📋 Magnet-посилання скопійовано');
+                    }}
+                    className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold border border-white/15 transition-all tv-btn-focus focus:outline-none"
                   >
-                    Перемкнути на звичайний сервер
+                    {magnetCopied ? '✅ Magnet скопійовано' : '📋 Скопіювати Magnet'}
                   </button>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={switchToNextServer}
+                  tabIndex={0}
+                  className="w-full px-4 py-2.5 rounded-xl bg-red-600/90 hover:bg-red-600 text-white text-xs font-extrabold transition-all tv-btn-focus focus:outline-none"
+                >
+                  ⚡ Перемкнути на онлайн-сервер
+                </button>
               </div>
             )}
-            <div
-              id="webtor-torrent-target"
-              className="w-full h-full flex items-center justify-center"
-            />
           </div>
         ) : isExtractingDirect ? (
           <div className="w-full h-full flex flex-col items-center justify-center gap-3 bg-[#05070c]">
