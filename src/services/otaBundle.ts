@@ -32,10 +32,34 @@ function getBridge(): any {
   return typeof window !== 'undefined' ? (window as any).AndroidCinemaBridge : undefined;
 }
 
+const GITHUB_LATEST_COMMIT_API =
+  'https://api.github.com/repos/zod4ix/cinemavault-android/commits/main';
+
 const DEFAULT_OTA_MANIFEST_URLS = [
   'https://raw.githubusercontent.com/zod4ix/cinemavault-android/main/ota-bundle/manifest.json',
   'https://cdn.jsdelivr.net/gh/zod4ix/cinemavault-android@main/ota-bundle/manifest.json',
 ];
+
+async function resolveLatestCommitOtaBaseUrl(): Promise<string | null> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2500);
+    const res = await fetch(`${GITHUB_LATEST_COMMIT_API}?t=${Date.now()}`, {
+      headers: { Accept: 'application/vnd.github.sha' },
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const sha = (await res.text()).trim();
+    if (/^[0-9a-f]{40}$/i.test(sha)) {
+      return `https://raw.githubusercontent.com/zod4ix/cinemavault-android/${sha}/ota-bundle`;
+    }
+  } catch {
+    // ignore and fall back to main/jsdelivr
+  }
+  return null;
+}
 
 export interface OtaRemoteManifest {
   bundleId: string;
@@ -100,8 +124,10 @@ export const otaBundleService = {
     }
 
     const manifestUrl = remoteConfigService.getManifest()?.otaBundleBaseUrl;
+    const latestCommitBaseUrl = await resolveLatestCommitOtaBaseUrl();
     const urls = Array.from(
       new Set([
+        ...(latestCommitBaseUrl ? [latestCommitBaseUrl] : []),
         ...(Array.isArray(customBaseUrls) ? customBaseUrls : []),
         ...(manifestUrl ? [manifestUrl] : []),
       ].filter(Boolean))
@@ -170,8 +196,10 @@ export const otaBundleService = {
 
   async fetchRemoteManifest(): Promise<OtaRemoteManifest | null> {
     const baseUrl = remoteConfigService.getManifest()?.otaBundleBaseUrl;
+    const latestCommitBaseUrl = await resolveLatestCommitOtaBaseUrl();
     const urls = Array.from(
       new Set([
+        ...(latestCommitBaseUrl ? [`${latestCommitBaseUrl}/manifest.json`] : []),
         ...(baseUrl ? [`${baseUrl.replace(/\/+$/, '')}/manifest.json`] : []),
         ...DEFAULT_OTA_MANIFEST_URLS,
       ])

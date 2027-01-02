@@ -1,8 +1,9 @@
 {
-  "bundleId": "3.9.1-20270102-1240-473a14f66b8d",
+  "bundleId": "3.9.1-20270102-1244-420fae552e38",
   "appVersion": "3.9.1",
-  "createdAt": "2027-01-02T12:40:26.569Z",
+  "createdAt": "2027-01-02T12:44:03.497Z",
   "changelog": [
+    "Миттєве підтягування OTA без 5-хвилинного кешу GitHub CDN (визначення свіжого SHA коміту через GitHub API)",
     "У Спорті додано стрілки прокрутки (< >) та прокрутку колесом миші для панелі потоків на Windows, прибрано зайві непрацюючі дублікати StreamFree",
     "Додано SVG-прапорці (Україна / Британія) у перемикачі мов, щоб на Windows не відображалися літери UA / GB",
     "У Спорті заборонено автоперемикання з Потоку A на фонові 24/7 канали (FIFA+, Golazo тощо) при збої або затримці завантаження",
@@ -20,14 +21,14 @@
   ],
   "files": [
     {
-      "path": "assets/index-Bs1fqtJm.js",
-      "sha256": "a416a58b24591c177f16a011074cfa3aa3b4c131d8ffb6f4db07d4342fcb1f27",
-      "size": 1608860
-    },
-    {
       "path": "assets/index-TAPE8wBk.css",
       "sha256": "bb7e077102008785b6ffccb4c2c1149da30d084f9f1206484a0d1ae1706b92e4",
       "size": 109564
+    },
+    {
+      "path": "assets/index-_Jv-q-GD.js",
+      "sha256": "c66e8d066ef90f7885cabd36b0421f29cb467bea5bcfdff4a41f2b810d9226c6",
+      "size": 1609416
     },
     {
       "path": "cinemavault-logo.png",
@@ -51,7 +52,7 @@
     },
     {
       "path": "index.html",
-      "sha256": "2046890a14ea497522ba1a857a29c7efc4f1b38acce136ececd5573dcb9cd285",
+      "sha256": "a873b557644121d3f80e3705fecac51e2be54e2e88f1b37d29daba39234c0efa",
       "size": 1385
     },
     {
