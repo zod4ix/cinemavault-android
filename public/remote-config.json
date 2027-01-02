@@ -1,6 +1,6 @@
 {
-  "version": 16,
-  "updatedAt": 1798815489495,
+  "version": 17,
+  "updatedAt": 1798897492465,
   "updatedBy": "github-daily-self-heal",
   "strmfreeMirrors": [
     "https://strmfree.pk",
@@ -124,6 +124,6 @@
     "totalChecked": 27,
     "healthyCount": 24,
     "repairedCount": 0,
-    "lastProbeIso": "2027-01-01T14:58:09.495Z"
+    "lastProbeIso": "2027-01-02T13:44:52.465Z"
   }
 }
