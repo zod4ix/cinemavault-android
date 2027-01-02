@@ -1131,9 +1131,140 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     userSelectedAudioTrackRef.current = null;
     if (Hls.isSupported() && streamToPlay.includes('.m3u8')) {
       if (hlsRef.current) hlsRef.current.destroy();
+
+      // Filter out injected SSAI ad blocks (#EXT-X-DISCONTINUITY) from VOD media playlists
+      const stripAdDiscontinuityBlocks = (playlistText: string, playlistUrl: string): string => {
+        if (
+          !playlistText.includes('#EXT-X-DISCONTINUITY') ||
+          !playlistText.includes('#EXT-X-ENDLIST')
+        ) {
+          return playlistText;
+        }
+        const lines = playlistText.split(/\r?\n/);
+        const headerLines: string[] = [];
+        const footerLines: string[] = [];
+        const blocks: Array<{ lines: string[]; duration: number; hosts: Set<string>; hasAdPattern: boolean }> = [];
+        let curBlock: { lines: string[]; duration: number; hosts: Set<string>; hasAdPattern: boolean } | null = null;
+        let inBody = false;
+
+        let playlistHost = '';
+        try {
+          playlistHost = new URL(playlistUrl).hostname;
+        } catch {
+          playlistHost = '';
+        }
+
+        const adUrlRegex = /\/(ads?|preroll|midroll|promo|vast)\b|liftapp|lift3|doubleclick|googlesyndication/i;
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!inBody) {
+            if (trimmed.startsWith('#EXTINF:') || trimmed === '#EXT-X-DISCONTINUITY') {
+              inBody = true;
+              curBlock = { lines: [], duration: 0, hosts: new Set(), hasAdPattern: false };
+              if (trimmed === '#EXT-X-DISCONTINUITY') continue;
+            } else {
+              headerLines.push(line);
+              continue;
+            }
+          }
+
+          if (trimmed === '#EXT-X-ENDLIST') {
+            footerLines.push(line);
+            continue;
+          }
+
+          if (trimmed === '#EXT-X-DISCONTINUITY') {
+            if (curBlock && curBlock.lines.length > 0) {
+              blocks.push(curBlock);
+            }
+            curBlock = { lines: [], duration: 0, hosts: new Set(), hasAdPattern: false };
+            continue;
+          }
+
+          if (!curBlock) {
+            curBlock = { lines: [], duration: 0, hosts: new Set(), hasAdPattern: false };
+          }
+          curBlock.lines.push(line);
+
+          if (trimmed.startsWith('#EXTINF:')) {
+            const dur = parseFloat(trimmed.slice(8).split(',')[0]);
+            if (Number.isFinite(dur)) curBlock.duration += dur;
+          } else if (trimmed && !trimmed.startsWith('#')) {
+            if (adUrlRegex.test(trimmed)) curBlock.hasAdPattern = true;
+            try {
+              const segHost = new URL(trimmed, playlistUrl).hostname;
+              if (segHost) curBlock.hosts.add(segHost);
+            } catch {
+              // ignore relative/invalid URL
+            }
+          }
+        }
+        if (curBlock && curBlock.lines.length > 0) {
+          blocks.push(curBlock);
+        }
+
+        if (blocks.length < 2) return playlistText;
+
+        // Determine the primary movie host (from the longest block)
+        let longestBlock = blocks[0];
+        for (const b of blocks) {
+          if (b.duration > longestBlock.duration) longestBlock = b;
+        }
+        const primaryHosts = longestBlock.hosts;
+
+        const keptBlocks = blocks.filter((b) => {
+          if (b === longestBlock) return true;
+          if (b.hasAdPattern && b.duration <= 180) return false;
+          const hasForeignHost =
+            b.hosts.size > 0 &&
+            Array.from(b.hosts).every((h) => !primaryHosts.has(h) && h !== playlistHost);
+          if (hasForeignHost && b.duration <= 120) return false;
+          return true;
+        });
+
+        if (keptBlocks.length === 0 || keptBlocks.length === blocks.length) {
+          return playlistText;
+        }
+
+        const rebuilt: string[] = [...headerLines];
+        keptBlocks.forEach((b, idx) => {
+          if (idx > 0) rebuilt.push('#EXT-X-DISCONTINUITY');
+          rebuilt.push(...b.lines);
+        });
+        rebuilt.push(...footerLines);
+        return rebuilt.join('\n');
+      };
+
+      const BaseLoader = Hls.DefaultConfig.loader as any;
+      class AdCleanPlaylistLoader extends BaseLoader {
+        load(context: any, config: any, callbacks: any) {
+          const isMediaPlaylist =
+            context?.type === 'level' || context?.type === 'audioTrack';
+          if (!isMediaPlaylist) {
+            super.load(context, config, callbacks);
+            return;
+          }
+          const origOnSuccess = callbacks.onSuccess;
+          super.load(context, config, {
+            ...callbacks,
+            onSuccess: (response: any, stats: any, ctx: any, networkDetails: any) => {
+              if (typeof response?.data === 'string') {
+                response.data = stripAdDiscontinuityBlocks(
+                  response.data,
+                  response.url || ctx?.url || streamToPlay
+                );
+              }
+              origOnSuccess(response, stats, ctx, networkDetails);
+            },
+          });
+        }
+      }
+
       const hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
+        pLoader: AdCleanPlaylistLoader as any,
         abrEwmaDefaultEstimate: 5000000,
         maxBufferLength: 30,
         maxMaxBufferLength: 60,
@@ -1154,12 +1285,58 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       let hasStartedPlayback = false;
       let networkRetryCount = 0;
       let mediaRetryCount = 0;
+      let lastObservedTime = -1;
+      let stallDetectedAt = 0;
+      let stallRecoveryStage = 0;
 
       const onVideoPlaying = () => {
         hasStartedPlayback = true;
+        stallDetectedAt = 0;
+        stallRecoveryStage = 0;
         setIframeLoading(false);
       };
       video.addEventListener('playing', onVideoPlaying);
+
+      // Active-playback anti-stall watchdog: recovers from frozen discontinuity/ad frames automatically
+      const playbackStallWatchdog = setInterval(() => {
+        if (isCleanedUp || !hasStartedPlayback) return;
+        if (video.paused || video.ended || video.seeking) {
+          lastObservedTime = video.currentTime;
+          stallDetectedAt = 0;
+          stallRecoveryStage = 0;
+          return;
+        }
+        const now = Date.now();
+        if (Math.abs(video.currentTime - lastObservedTime) >= 0.15) {
+          lastObservedTime = video.currentTime;
+          stallDetectedAt = 0;
+          stallRecoveryStage = 0;
+          return;
+        }
+        if (stallDetectedAt === 0) {
+          stallDetectedAt = now;
+          return;
+        }
+        const stalledMs = now - stallDetectedAt;
+        if (stalledMs >= 3500 && stallRecoveryStage === 0) {
+          stallRecoveryStage = 1;
+          showOsd('⚡ Відновлення потоку після зависання...');
+          try {
+            hls.recoverMediaError();
+            hls.startLoad();
+          } catch {}
+          if (Number.isFinite(video.currentTime)) {
+            video.currentTime = video.currentTime + 0.4;
+          }
+          video.play().catch(() => {});
+        } else if (stalledMs >= 6800 && stallRecoveryStage === 1) {
+          stallRecoveryStage = 2;
+          if (Number.isFinite(video.currentTime)) {
+            video.currentTime = video.currentTime + 2.5;
+          }
+          video.play().catch(() => {});
+        }
+      }, 1500);
 
       // Watchdog: if direct HLS stalls on startup > 4s, switch cleanly to the working in-browser embed!
       const startupWatchdog = setTimeout(() => {
@@ -1303,7 +1480,17 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
         applyPrefAudio();
       });
       hls.on(Hls.Events.ERROR, (_ev, data) => {
-        if (!data.fatal) return;
+        if (!data.fatal) {
+          if (
+            data.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR &&
+            hasStartedPlayback &&
+            !video.paused &&
+            Number.isFinite(video.currentTime)
+          ) {
+            video.currentTime = video.currentTime + 0.25;
+          }
+          return;
+        }
         const httpCode = Number(data?.response?.code || 0);
         if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetryCount < 2) {
           mediaRetryCount++;
@@ -1332,6 +1519,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
       return () => {
         isCleanedUp = true;
         clearTimeout(startupWatchdog);
+        clearInterval(playbackStallWatchdog);
         video.removeEventListener('playing', onVideoPlaying);
         if (hlsRef.current) {
           hlsRef.current.destroy();

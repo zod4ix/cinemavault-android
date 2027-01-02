@@ -342,20 +342,52 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
             )}
 
             {diagReport && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 animate-fadeIn">
-                {diagReport.checks.map((chk) => (
-                  <div
-                    key={chk.id}
-                    className={`px-3 py-2 rounded-xl border text-[11px] flex items-center justify-between gap-2 ${
-                      chk.ok
-                        ? 'bg-emerald-950/35 border-emerald-500/25 text-emerald-200'
-                        : 'bg-amber-950/35 border-amber-500/30 text-amber-200'
-                    }`}
-                  >
-                    <span className="font-bold truncate">{chk.label}</span>
-                    <span className="text-[10px] opacity-90 shrink-0">{chk.detail}</span>
+              <div className="space-y-2.5 pt-1 animate-fadeIn">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {diagReport.checks.map((chk) => (
+                    <div
+                      key={chk.id}
+                      className={`px-3 py-2 rounded-xl border text-[11px] flex items-center justify-between gap-2 ${
+                        chk.ok
+                          ? 'bg-emerald-950/35 border-emerald-500/25 text-emerald-200'
+                          : 'bg-amber-950/35 border-amber-500/30 text-amber-200'
+                      }`}
+                    >
+                      <span className="font-bold truncate">{chk.label}</span>
+                      <span className="text-[10px] opacity-90 shrink-0">{chk.detail}</span>
+                    </div>
+                  ))}
+                </div>
+
+                {(diagReport.otaBundleId || (diagReport.otaBundleChangelog && diagReport.otaBundleChangelog.length > 0)) && (
+                  <div className="p-3 rounded-xl bg-black/35 border border-white/10 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-blue-300">
+                        Останні OTA-оновлення та виправлення
+                      </span>
+                      {diagReport.otaBundleId && (
+                        <span className="text-[10px] font-mono text-slate-400">
+                          {diagReport.otaBundleId}
+                        </span>
+                      )}
+                    </div>
+                    {diagReport.otaBundleError && (
+                      <p className="text-[10px] text-amber-300">
+                        Причина: {diagReport.otaBundleError}
+                      </p>
+                    )}
+                    {diagReport.otaBundleChangelog && diagReport.otaBundleChangelog.length > 0 && (
+                      <ul className="space-y-1 text-[11px] text-slate-300 max-h-32 overflow-y-auto custom-scrollbar pr-1">
+                        {diagReport.otaBundleChangelog.map((item, idx) => (
+                          <li key={idx} className="flex items-start gap-1.5">
+                            <span className="text-emerald-400 shrink-0">•</span>
+                            <span>{item}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
-                ))}
+                )}
               </div>
             )}
           </div>

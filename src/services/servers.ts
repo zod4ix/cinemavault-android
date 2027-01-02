@@ -853,13 +853,14 @@ export function hierarchyTierForLanguage(
     return 5;
   }
 
-  // Default: 'uk' (HDRezka #1..#4 -> UAKino -> stable global streams)
-  if (id === 'rezka-kinogram' || id === 'rezka-namy') return 0;
-  if (isRezka) return 1;
-  if (isUa) return 2;
-  if (s.langs?.includes('UA')) return 3;
-  if (isEn) return 4;
-  return 5;
+  // Default: 'uk' (UA/Multi -> UAFix/UAKino -> HDRezka -> stable global streams)
+  if (id === 'kinobox-multi') return 0;
+  if (isUa) return 1;
+  if (id === 'rezka-kinogram' || id === 'rezka-namy') return 2;
+  if (isRezka) return 3;
+  if (s.langs?.includes('UA')) return 4;
+  if (isEn) return 5;
+  return 6;
 }
 
 export function buildServers(
@@ -882,23 +883,30 @@ export function buildServers(
 
   const servers: StreamServer[] = [];
 
-  // 1. Unified Smart HDRezka Auto server (races all 4 CDN mirrors automatically under the hood!)
-  const rezkaPrimaryDef = PROVIDERS.find((p) => p.id === 'rezka-kinogram');
-  if (rezkaPrimaryDef) {
-    const url = rezkaPrimaryDef.build(ctx);
+  const pushProvider = (providerId: string) => {
+    const def = PROVIDERS.find((p) => p.id === providerId);
+    if (!def || servers.some((s) => s.id === def.id)) return;
+    const url = def.build(ctx);
     if (url) {
       servers.push({
-        id: rezkaPrimaryDef.id,
-        name: rezkaPrimaryDef.name,
-        badge: rezkaPrimaryDef.badge,
+        id: def.id,
+        name: def.name,
+        badge: def.badge,
         url,
         mode: 'embed',
-        langs: rezkaPrimaryDef.langs,
+        langs: def.langs,
       });
     }
+  };
+
+  // 1. Primary server: UA/Multi Universal Balancer for 'uk', HDRezka Auto for 'ru'
+  if (appLanguage === 'ru') {
+    pushProvider('rezka-kinogram');
+  } else {
+    pushProvider('kinobox-multi');
   }
 
-  // 2. UAFix (Ukrainian dubbing priority) & UAKino / Ashdi VIP
+  // 2. UAFix (Ukrainian dubbing priority) & 3. UAKino / Ashdi VIP
   const uafix = getCachedUafixServer(media, ctx.s, ctx.e);
   if (uafix && !servers.some((s) => s.id === uafix.id)) {
     servers.push(uafix);
@@ -911,20 +919,12 @@ export function buildServers(
       url: appendSeasonEpisodeToEmbedUrl(ua.url, ctx.s, ctx.e, ctx.series),
     });
   } else {
-    const uaDef = PROVIDERS.find((p) => p.id === 'ua-ashdi');
-    if (uaDef) {
-      const url = uaDef.build(ctx);
-      if (url && !servers.some((s) => s.id === uaDef.id)) {
-        servers.push({
-          id: uaDef.id,
-          name: uaDef.name,
-          badge: uaDef.badge,
-          url,
-          mode: 'embed',
-          langs: uaDef.langs,
-        });
-      }
-    }
+    pushProvider('ua-ashdi');
+  }
+
+  // 4. Unified Smart HDRezka Auto server (races all 4 CDN mirrors automatically under the hood!)
+  if (appLanguage !== 'ru') {
+    pushProvider('rezka-kinogram');
   }
 
   // 2b. Direct live Voidboost / Alloha / Kodik URLs resolved from Kinobox API

@@ -32,6 +32,18 @@ function getBridge(): any {
   return typeof window !== 'undefined' ? (window as any).AndroidCinemaBridge : undefined;
 }
 
+const DEFAULT_OTA_MANIFEST_URLS = [
+  'https://raw.githubusercontent.com/zod4ix/cinemavault-android/main/ota-bundle/manifest.json',
+  'https://cdn.jsdelivr.net/gh/zod4ix/cinemavault-android@main/ota-bundle/manifest.json',
+];
+
+export interface OtaRemoteManifest {
+  bundleId: string;
+  appVersion: string;
+  createdAt: string;
+  changelog: string[];
+}
+
 export const otaBundleService = {
   isSupported(): boolean {
     const bridge = getBridge();
@@ -156,6 +168,36 @@ export const otaBundleService = {
     return inflightSync;
   },
 
+  async fetchRemoteManifest(): Promise<OtaRemoteManifest | null> {
+    const baseUrl = remoteConfigService.getManifest()?.otaBundleBaseUrl;
+    const urls = Array.from(
+      new Set([
+        ...(baseUrl ? [`${baseUrl.replace(/\/+$/, '')}/manifest.json`] : []),
+        ...DEFAULT_OTA_MANIFEST_URLS,
+      ])
+    );
+    for (const url of urls) {
+      try {
+        const res = await fetch(`${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`, {
+          cache: 'no-store',
+        });
+        if (!res.ok) continue;
+        const json = await res.json();
+        if (json && typeof json.bundleId === 'string') {
+          return {
+            bundleId: json.bundleId,
+            appVersion: String(json.appVersion || ''),
+            createdAt: String(json.createdAt || ''),
+            changelog: Array.isArray(json.changelog) ? json.changelog.map(String) : [],
+          };
+        }
+      } catch {
+        // try next mirror
+      }
+    }
+    return null;
+  },
+
   initStartupAutoSync(): void {
     if (startupInitialized || typeof window === 'undefined') return;
     startupInitialized = true;
@@ -164,7 +206,7 @@ export const otaBundleService = {
 
     const handleAutoResult = (res: OtaBundleSyncResult) => {
       // If a fresh OTA bundle was downloaded right after startup, reload cleanly once
-      if (res?.ok && res?.updated && typeof performance !== 'undefined' && performance.now() < 6000) {
+      if (res?.ok && res?.updated && typeof performance !== 'undefined' && performance.now() < 20000) {
         const lastReloadKey = 'cv_ota_last_auto_reload_bundle';
         try {
           if (sessionStorage.getItem(lastReloadKey) === res.bundleId) return;

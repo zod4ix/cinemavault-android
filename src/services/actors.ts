@@ -81,6 +81,41 @@ function normActorKey(name: string): string {
     .trim();
 }
 
+function normalizeMatchName(name: string): string {
+  return (name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/['’`".]/g, '')
+    .replace(/-/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isActorNameMatch(candidateName: string | undefined, targetNames: string[]): boolean {
+  const cand = normalizeMatchName(candidateName || '');
+  if (!cand) return false;
+
+  for (const rawTarget of targetNames) {
+    const target = normalizeMatchName(rawTarget);
+    if (!target) continue;
+    if (cand === target) return true;
+
+    const candTokens = cand.split(' ').filter(Boolean);
+    const targetTokens = target.split(' ').filter(Boolean);
+    if (candTokens.length >= 2 && targetTokens.length >= 2) {
+      const [shorter, longer] =
+        candTokens.length <= targetTokens.length
+          ? [candTokens, targetTokens]
+          : [targetTokens, candTokens];
+      if (shorter.every((tok) => longer.includes(tok))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 const KNOWN_EN_ALIASES: Record<string, string> = {
   'бред пітт': 'Brad Pitt',
   'бредом піттом': 'Brad Pitt',
@@ -188,7 +223,7 @@ export async function resolveActorProfile(
   const cached = actorProfileCache.get(key);
   if (cached) return cached;
 
-  const enName = (hintEnglishName || resolveEnglishActorName(cleanName)).trim();
+  let enName = (hintEnglishName || resolveEnglishActorName(cleanName)).trim();
   let photoUrl = '';
   let imdbPersonId: string | undefined;
   let knownFor = hintKnownFor || '';
@@ -196,18 +231,34 @@ export async function resolveActorProfile(
   let deathDate: string | undefined;
   let residence: string | undefined;
 
-  // 1. IMDb suggestion endpoint (returns real actor portrait URL + nm... ID + knownFor!)
-  try {
-    const querySlug = encodeURIComponent(enName.toLowerCase());
-    const firstChar = enName.toLowerCase().replace(/[^a-z0-9]/g, '')[0] || 'a';
+  const fetchImdbPerson = async (queryName: string) => {
+    const cleanQuery = queryName
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9\s_-]/g, '')
+      .replace(/\s+/g, '_');
+    if (!cleanQuery) return null;
+    const firstChar = cleanQuery.charAt(0);
     const data = await httpGetJson(
-      `https://v3.sg.media-imdb.com/suggestion/${firstChar}/${querySlug}.json`,
+      `https://v3.sg.media-imdb.com/suggestion/${firstChar}/${encodeURIComponent(cleanQuery)}.json`,
       3800
     );
     const entries: any[] = Array.isArray(data?.d) ? data.d : [];
-    const person =
-      entries.find((e) => String(e?.id || '').startsWith('nm') && e?.i?.imageUrl) ||
-      entries.find((e) => String(e?.id || '').startsWith('nm'));
+    const nameMatchedNm = entries.filter(
+      (e) => String(e?.id || '').startsWith('nm') && isActorNameMatch(e?.l, [queryName, cleanName])
+    );
+    return (
+      nameMatchedNm.find((e) => e?.i?.imageUrl) ||
+      nameMatchedNm[0] ||
+      null
+    );
+  };
+
+  // 1. IMDb suggestion endpoint (returns real actor portrait URL + nm... ID + knownFor!)
+  try {
+    const person = await fetchImdbPerson(enName);
     if (person) {
       imdbPersonId = person.id;
       if (person.i?.imageUrl) {
@@ -221,7 +272,7 @@ export async function resolveActorProfile(
     // try fallback
   }
 
-  // 2. Fallback: TVMaze people search
+  // 2. Fallback: TVMaze people search (strictly match person name)
   if (!photoUrl) {
     try {
       const tvData = await httpGetJson(
@@ -229,7 +280,11 @@ export async function resolveActorProfile(
         3200
       );
       if (Array.isArray(tvData)) {
-        const hit = tvData.find((p: any) => p?.person?.image?.medium || p?.person?.image?.original);
+        const hit = tvData.find(
+          (p: any) =>
+            isActorNameMatch(p?.person?.name, [enName, cleanName]) &&
+            (p?.person?.image?.medium || p?.person?.image?.original)
+        );
         if (hit) {
           photoUrl = hit.person.image.medium || hit.person.image.original;
         }
@@ -253,9 +308,15 @@ export async function resolveActorProfile(
       );
       hits = Array.isArray(wdSearchEn?.search) ? wdSearchEn.search : [];
     }
+    const nameMatchedHits = hits.filter((h) =>
+      isActorNameMatch(h?.label || h?.match?.text, [cleanName, enName])
+    );
     const personHit =
-      hits.find((h) => /actor|actress|director|filmmaker|актор|актриса|режисер/i.test(String(h?.description || ''))) ||
-      hits[0];
+      nameMatchedHits.find((h) =>
+        /actor|actress|director|filmmaker|comedian|screenwriter|producer|актор|актриса|режисер/i.test(
+          String(h?.description || '')
+        )
+      ) || nameMatchedHits[0];
     const qid = personHit?.id;
     if (qid) {
       const wdEnt = await httpGetJson(
@@ -264,30 +325,61 @@ export async function resolveActorProfile(
       );
       const entity = wdEnt?.entities?.[qid];
       const claims = entity?.claims;
-      if (!photoUrl) {
-        const p18 = claims?.P18?.[0]?.mainsnak?.datavalue?.value;
-        if (p18) {
-          photoUrl = `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(p18)}?width=400`;
+      const p31List: any[] = Array.isArray(claims?.P31) ? claims.P31 : [];
+      const isHuman =
+        p31List.length === 0 ||
+        p31List.some((c) => c?.mainsnak?.datavalue?.value?.id === 'Q5');
+
+      if (isHuman) {
+        const wdEnLabel = entity?.labels?.en?.value;
+        if (wdEnLabel && typeof wdEnLabel === 'string') {
+          enName = wdEnLabel.trim();
         }
-      }
-      if (!imdbPersonId) {
-        const p345 = claims?.P345?.[0]?.mainsnak?.datavalue?.value;
-        if (p345 && String(p345).startsWith('nm')) imdbPersonId = String(p345);
-      }
-      birthDate = parseWikidataDate(claims, 'P569');
-      deathDate = parseWikidataDate(claims, 'P570');
-      const resQid = claims?.P551?.[0]?.mainsnak?.datavalue?.value?.id || claims?.P19?.[0]?.mainsnak?.datavalue?.value?.id;
-      if (resQid) {
-        const placeEnt = await httpGetJson(
-          `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${resQid}&props=labels&languages=uk|en&format=json&origin=*`,
-          2500
-        ).catch(() => null);
-        const placeLabels = placeEnt?.entities?.[resQid]?.labels;
-        residence = placeLabels?.uk?.value || placeLabels?.en?.value || undefined;
+        if (!photoUrl) {
+          const p18 = claims?.P18?.[0]?.mainsnak?.datavalue?.value;
+          if (p18) {
+            photoUrl = `https://commons.wikimedia.org/wiki/Special:FilePath/${encodeURIComponent(p18)}?width=400`;
+          }
+        }
+        if (!imdbPersonId) {
+          const p345 = claims?.P345?.[0]?.mainsnak?.datavalue?.value;
+          if (p345 && String(p345).startsWith('nm')) imdbPersonId = String(p345);
+        }
+        birthDate = parseWikidataDate(claims, 'P569');
+        deathDate = parseWikidataDate(claims, 'P570');
+        const resQid =
+          claims?.P551?.[0]?.mainsnak?.datavalue?.value?.id ||
+          claims?.P19?.[0]?.mainsnak?.datavalue?.value?.id;
+        if (resQid) {
+          const placeEnt = await httpGetJson(
+            `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${resQid}&props=labels&languages=uk|en&format=json&origin=*`,
+            2500
+          ).catch(() => null);
+          const placeLabels = placeEnt?.entities?.[resQid]?.labels;
+          residence = placeLabels?.uk?.value || placeLabels?.en?.value || undefined;
+        }
       }
     }
   } catch {
     // ignore
+  }
+
+  // 3b. If Wikidata resolved a canonical English name and we still lack a portrait, retry IMDb
+  if (!photoUrl && enName) {
+    try {
+      const person = await fetchImdbPerson(enName);
+      if (person) {
+        if (!imdbPersonId) imdbPersonId = person.id;
+        if (person.i?.imageUrl) {
+          photoUrl = String(person.i.imageUrl).replace('._V1_.', '._V1_UX400_.');
+        }
+        if (!knownFor && person.s) {
+          knownFor = String(person.s);
+        }
+      }
+    } catch {
+      // ignore
+    }
   }
 
   // 4. Concise Wikipedia bio fallback (zero key needed) — check UK then EN
@@ -376,9 +468,6 @@ export async function fetchActorFilmography(actorName: string): Promise<{
   }
 
   const enName = profile.englishName;
-  const searchNames = Array.from(
-    new Set([cleanName, enName, transliterateToEnglish(cleanName)].map(normActorKey).filter((s) => s.length >= 3))
-  );
 
   // 1. Instant local catalog match across CURATED_CATALOG, EXTRA_CATALOG & dynamicItemsCache
   const localPool: MediaItem[] = [
@@ -389,18 +478,25 @@ export async function fetchActorFilmography(actorName: string): Promise<{
 
   const localMatches = localPool.filter((item) => {
     if (!item || isRussianOrSoviet(item)) return false;
-    const castStr = normActorKey([...(item.cast || []), item.director || ''].join(' '));
-    const overviewStr = normActorKey(item.overview || '');
-    return searchNames.some((sn) => castStr.includes(sn) || overviewStr.includes(sn));
+    const castList = [...(item.cast || []), ...(item.director ? [item.director] : [])];
+    return castList.some((c) => isActorNameMatch(c, [cleanName, enName]));
   });
 
   // 2. Live API queries in parallel:
-  //    a) IMDb suggestion by actor name (returns their top titles in `s` or matching entries)
-  //    b) TVMaze person cast credits
+  //    a) IMDb suggestion by actor name (filtered strictly to entries whose cast includes the actor)
+  //    b) TVMaze person cast credits (strictly matching person name)
   //    c) Wikidata SPARQL by IMDb nm... ID (or English name) for exact filmography with IMDb IDs
   const liveTasks: Promise<MediaItem[]>[] = [];
 
-  liveTasks.push(searchImdbSuggestions(enName).catch(() => []));
+  liveTasks.push(
+    searchImdbSuggestions(enName)
+      .then((items) =>
+        items.filter((m) =>
+          (m.cast || []).some((c) => isActorNameMatch(c, [cleanName, enName]))
+        )
+      )
+      .catch(() => [])
+  );
 
   // TVMaze cast credits
   liveTasks.push(
@@ -410,7 +506,10 @@ export async function fetchActorFilmography(actorName: string): Promise<{
           `https://api.tvmaze.com/search/people?q=${encodeURIComponent(enName)}`,
           3500
         );
-        const personId = Array.isArray(people) ? people[0]?.person?.id : undefined;
+        const matchedPerson = Array.isArray(people)
+          ? people.find((p: any) => isActorNameMatch(p?.person?.name, [cleanName, enName]))
+          : undefined;
+        const personId = matchedPerson?.person?.id;
         if (!personId) return [];
         const credits = await httpGetJson(
           `https://api.tvmaze.com/people/${personId}/castcredits?embed=show`,
@@ -518,15 +617,54 @@ export async function fetchActorFilmography(actorName: string): Promise<{
     })()
   );
 
-  // Also parse "knownFor" titles from IMDb person suggestion if we still have few results
+  // Also parse "knownFor" titles from IMDb person suggestion, stripping role words (e.g. "Actor") & year suffixes
   if (profile.knownFor) {
+    const ROLE_WORDS = new Set([
+      'actor',
+      'actress',
+      'director',
+      'producer',
+      'writer',
+      'self',
+      'soundtrack',
+      'composer',
+      'editor',
+      'cinematographer',
+      'stunts',
+      'camera',
+      'art',
+      'cast',
+      'crew',
+      'miscellaneous',
+      'thanks',
+      'archive footage',
+      'executive producer',
+      'creator',
+      'showrunner',
+    ]);
     const knownTitles = profile.knownFor
       .split(/[•,]/)
-      .map((s) => s.trim())
-      .filter((s) => s.length >= 3)
-      .slice(0, 2);
+      .map((s) => s.replace(/\s*\(\d{4}(?:[–-]\d{4})?\)\s*$/g, '').trim())
+      .filter((s) => s.length >= 3 && !ROLE_WORDS.has(s.toLowerCase()))
+      .slice(0, 3);
     for (const kt of knownTitles) {
-      liveTasks.push(searchImdbSuggestions(transliterateToEnglish(kt)).catch(() => []));
+      const ktEn = transliterateToEnglish(kt);
+      const ktNorm = normalizeMatchName(ktEn);
+      liveTasks.push(
+        searchImdbSuggestions(ktEn)
+          .then((items) =>
+            items.filter((m) => {
+              const titleMatch =
+                normalizeMatchName(m.originalTitle || '') === ktNorm ||
+                normalizeMatchName(m.title || '') === ktNorm;
+              const castMatch = (m.cast || []).some((c) =>
+                isActorNameMatch(c, [cleanName, enName])
+              );
+              return titleMatch || castMatch;
+            })
+          )
+          .catch(() => [])
+      );
     }
   }
 

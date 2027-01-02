@@ -1,17 +1,24 @@
 {
-  "bundleId": "3.9.1-20261227-0924-014dad5e12c1",
+  "bundleId": "3.9.1-20270102-0308-409b92c47867",
   "appVersion": "3.9.1",
-  "createdAt": "2026-12-27T09:24:53.536Z",
+  "createdAt": "2027-01-02T03:08:57.536Z",
+  "changelog": [
+    "Фільтрація зайвих фільмів у фільмографії актора (виключено рольові слова з IMDb knownFor та незбіги за cast)",
+    "Точне зіставлення фото акторів з іменами (перевірка імені в IMDb, TVMaze та Wikidata Q5)",
+    "Автоматичний anti-stall захист у відеоплеєрі та фільтрація рекламних #EXT-X-DISCONTINUITY вставок у .m3u8",
+    "Оновлено порядок серверів: UA / Multi Балансер перенесено на 1-у позицію, HDRezka Авто — на 4-у",
+    "Показ детального переліку OTA-змін, bundleId та статусу синхронізації у панелі «Регенерувати»"
+  ],
   "files": [
     {
-      "path": "assets/index-2NQkEZnV.js",
-      "sha256": "e45c40ee1b1524f654e01537fddf7afaea9a982c6745fb26959b74bb81aa024a",
-      "size": 1595659
+      "path": "assets/index-CsqssPsN.css",
+      "sha256": "eb917fe5388fc22546405624e054107ac7fbc1b7bf9279a51a302dbd7152c140",
+      "size": 109029
     },
     {
-      "path": "assets/index-Bjz8vWRd.css",
-      "sha256": "b6e12924965d246ced1972f76d52711e66a6183aa551cc39c565beffcc4c8712",
-      "size": 109003
+      "path": "assets/index-DO21UR9t.js",
+      "sha256": "9b28886c2f769ac536da702b2385f0986be093d59113f90b09d2e76b9f11f2a3",
+      "size": 1602218
     },
     {
       "path": "cinemavault-logo.png",
@@ -35,7 +42,7 @@
     },
     {
       "path": "index.html",
-      "sha256": "7780fce686c98e5361b922bfb50d0724f60c4727ed4072772ceaa11b926612c6",
+      "sha256": "821005046caf0854f91629364181097d3b44056dcf098e26f1f4c037897e122f",
       "size": 1385
     },
     {

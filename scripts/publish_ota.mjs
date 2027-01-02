@@ -76,6 +76,7 @@ const manifest = {
   bundleId,
   appVersion,
   createdAt: now.toISOString(),
+  changelog: Array.isArray(pkg.otaChangelog) ? pkg.otaChangelog : [],
   files: manifestFiles,
 };
 

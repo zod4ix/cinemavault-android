@@ -15,6 +15,9 @@ export interface DiagnosticReport {
   otaSynced: boolean;
   otaBundleUpdated: boolean;
   otaBundleId: string;
+  otaBundleError?: string;
+  otaBundleChangelog?: string[];
+  otaBundleCreatedAt?: string;
   manifestVersion: number;
   healthyStreamsCount: number;
   quarantinedCount: number;
@@ -109,17 +112,19 @@ export const selfHealService = {
       manifest?.hlsNodes?.nbcSportsNow ||
       'https://d4whmvwm0rdvi.cloudfront.net/10007/99993008/hls/master.m3u8?ads.xumo_channelId=99993008';
 
-    const [cfOk, espnOk, sfOk, hlsOk, otaBundleRes] = await Promise.all([
+    const [cfOk, espnOk, sfOk, hlsOk, otaBundleRes, otaRemoteManifest] = await Promise.all([
       this.probeEndpoint('https://cinemavault-velvet-hub.zod4ix.workers.dev/health'),
       this.probeEndpoint('https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard'),
       this.probeEndpoint(`${activeMirror}/streams`),
       this.probeEndpoint(sampleHls),
       otaBundlePromise,
+      otaBundleService.fetchRemoteManifest().catch(() => null),
     ]);
 
     const otaStatus = otaBundleService.getStatus();
     const otaBundleUpdated = Boolean(otaBundleRes?.ok && otaBundleRes?.updated);
-    const otaBundleId = otaBundleRes?.bundleId || otaStatus.bundleId || '';
+    const otaBundleId = otaBundleRes?.bundleId || otaStatus.bundleId || otaRemoteManifest?.bundleId || '';
+    const shortBundleId = otaBundleId ? otaBundleId.slice(-12) : '';
 
     const checks: DiagnosticCheck[] = [
       {
@@ -129,12 +134,14 @@ export const selfHealService = {
         detail: !otaBundleService.isSupported()
           ? 'Веб-режим'
           : otaBundleUpdated
-            ? `Оновлено (${otaBundleRes?.changedFiles || 0} файлів)`
+            ? `Оновлено (${otaBundleRes?.changedFiles || 0} ф.) • ${shortBundleId}`
             : otaBundleRes?.ok
-              ? 'Актуальні файли'
+              ? `Актуальні (${shortBundleId || 'OTA'})`
               : otaStatus.hasOtaBundle
-                ? 'Локальний OTA-кеш'
-                : 'Вбудована версія',
+                ? `Кеш (${shortBundleId || 'OTA'})`
+                : otaBundleRes?.error
+                  ? `Помилка: ${otaBundleRes.error.slice(0, 26)}`
+                  : 'Вбудована версія',
       },
       {
         id: 'ota',
@@ -182,6 +189,9 @@ export const selfHealService = {
       otaSynced: Boolean(manifest),
       otaBundleUpdated,
       otaBundleId,
+      otaBundleError: otaBundleRes?.error,
+      otaBundleChangelog: otaRemoteManifest?.changelog || [],
+      otaBundleCreatedAt: otaRemoteManifest?.createdAt,
       manifestVersion: manifest?.version || 1,
       healthyStreamsCount:
         Object.keys(manifest?.hlsNodes || {}).length + (manifest?.extraHlsChannels?.length || 0),
